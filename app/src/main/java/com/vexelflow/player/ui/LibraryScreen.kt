@@ -48,8 +48,6 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -60,7 +58,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -74,15 +71,14 @@ import com.vexelflow.player.data.MediaScanner
 import com.vexelflow.player.model.MediaFolder
 import com.vexelflow.player.model.MediaItemLocal
 import com.vexelflow.player.model.MediaType
-import kotlinx.coroutines.launch
+import com.vexelflow.player.ui.player.AudioPlayerScreen
+import com.vexelflow.player.ui.player.VideoPlayerScreen
 import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LibraryScreen() {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val snackbarHostState = remember { SnackbarHostState() }
 
     var hasPermission by remember { mutableStateOf(checkMediaPermission(context)) }
     var activeType by remember { mutableIntStateOf(0) } // 0 = VIDEO, 1 = AUDIO
@@ -90,6 +86,10 @@ fun LibraryScreen() {
     var selectedFolder by remember { mutableStateOf<MediaFolder?>(null) }
     var isLoading by remember { mutableStateOf(false) }
     var refreshTrigger by remember { mutableIntStateOf(0) }
+
+    var activePlaylist by remember { mutableStateOf<List<MediaItemLocal>>(emptyList()) }
+    var activeIndex by remember { mutableIntStateOf(-1) }
+    var activePlayerType by remember { mutableStateOf<MediaType?>(null) }
 
     val currentType = if (activeType == 0) MediaType.VIDEO else MediaType.AUDIO
 
@@ -113,13 +113,38 @@ fun LibraryScreen() {
         }
     }
 
+    if (activePlayerType == MediaType.VIDEO && activeIndex in activePlaylist.indices) {
+        VideoPlayerScreen(
+            playlist = activePlaylist,
+            initialIndex = activeIndex,
+            folderName = selectedFolder?.name ?: "Videos",
+            onClose = {
+                activePlayerType = null
+                activeIndex = -1
+            }
+        )
+        return
+    }
+
+    if (activePlayerType == MediaType.AUDIO && activeIndex in activePlaylist.indices) {
+        AudioPlayerScreen(
+            playlist = activePlaylist,
+            initialIndex = activeIndex,
+            folderName = selectedFolder?.name ?: "Audio",
+            onClose = {
+                activePlayerType = null
+                activeIndex = -1
+            }
+        )
+        return
+    }
+
     BackHandler(enabled = selectedFolder != null) {
         selectedFolder = null
     }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
-        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -276,11 +301,9 @@ fun LibraryScreen() {
                                 item = item,
                                 type = currentType,
                                 onClick = {
-                                    scope.launch {
-                                        snackbarHostState.showSnackbar(
-                                            "Listo para Módulo 2: ${item.name}"
-                                        )
-                                    }
+                                    activePlaylist = items
+                                    activeIndex = items.indexOfFirst { it.id == item.id }.coerceAtLeast(0)
+                                    activePlayerType = currentType
                                 }
                             )
                         }
