@@ -7,6 +7,7 @@ import android.provider.MediaStore
 import com.vexelflow.player.model.MediaFolder
 import com.vexelflow.player.model.MediaItemLocal
 import com.vexelflow.player.model.MediaType
+import com.vexelflow.player.model.StorageLocation
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -21,9 +22,11 @@ object MediaScanner {
             }
             items.groupBy { it.folderKey }
                 .map { (key, list) ->
+                    val first = list.firstOrNull()
                     MediaFolder(
                         key = key,
-                        name = list.firstOrNull()?.folderName ?: "Carpeta",
+                        name = first?.folderName ?: "Carpeta",
+                        storageLocation = first?.storageLocation ?: StorageLocation.INTERNAL,
                         items = list.sortedBy { it.name.lowercase() }
                     )
                 }
@@ -43,6 +46,7 @@ object MediaScanner {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 add(MediaStore.Video.Media.BUCKET_ID)
                 add(MediaStore.Video.Media.BUCKET_DISPLAY_NAME)
+                add(MediaStore.MediaColumns.VOLUME_NAME)
             }
         }.toTypedArray()
 
@@ -61,6 +65,9 @@ object MediaScanner {
             val bucketNameCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 cursor.getColumnIndex(MediaStore.Video.Media.BUCKET_DISPLAY_NAME)
             } else -1
+            val volumeCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                cursor.getColumnIndex(MediaStore.MediaColumns.VOLUME_NAME)
+            } else -1
 
             while (cursor.moveToNext()) {
                 val id = cursor.getLong(idCol)
@@ -68,6 +75,8 @@ object MediaScanner {
                 val duration = if (durCol >= 0) cursor.getLong(durCol).coerceAtLeast(0L) else 0L
                 val size = if (sizeCol >= 0) cursor.getLong(sizeCol).coerceAtLeast(0L) else 0L
                 val dataPath = if (dataCol >= 0) cursor.getString(dataCol) else null
+                val volumeName = if (volumeCol >= 0) cursor.getString(volumeCol) else null
+                val storage = detectStorageLocation(volumeName, dataPath)
                 val parentFile = dataPath?.let { File(it).parentFile }
 
                 val folderName = when {
@@ -77,8 +86,8 @@ object MediaScanner {
                 }
                 val folderKey = when {
                     parentFile != null -> parentFile.absolutePath
-                    bucketIdCol >= 0 -> cursor.getString(bucketIdCol) ?: folderName
-                    else -> folderName
+                    bucketIdCol >= 0 -> "${storage.name}:${cursor.getString(bucketIdCol) ?: folderName}"
+                    else -> "${storage.name}:$folderName"
                 }
 
                 val ext = name.substringAfterLast('.', "").uppercase()
@@ -93,7 +102,8 @@ object MediaScanner {
                         sizeBytes = size,
                         folderKey = folderKey,
                         folderName = folderName,
-                        extension = ext
+                        extension = ext,
+                        storageLocation = storage
                     )
                 )
             }
@@ -115,6 +125,7 @@ object MediaScanner {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 add(MediaStore.Audio.Media.BUCKET_ID)
                 add(MediaStore.Audio.Media.BUCKET_DISPLAY_NAME)
+                add(MediaStore.MediaColumns.VOLUME_NAME)
             }
         }.toTypedArray()
 
@@ -134,6 +145,9 @@ object MediaScanner {
             val bucketNameCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 cursor.getColumnIndex(MediaStore.Audio.Media.BUCKET_DISPLAY_NAME)
             } else -1
+            val volumeCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                cursor.getColumnIndex(MediaStore.MediaColumns.VOLUME_NAME)
+            } else -1
 
             while (cursor.moveToNext()) {
                 val id = cursor.getLong(idCol)
@@ -143,6 +157,8 @@ object MediaScanner {
                 val rawArtist = if (artistCol >= 0) cursor.getString(artistCol) else null
                 val artist = if (rawArtist.isNullOrBlank() || rawArtist == "<unknown>") null else rawArtist
                 val dataPath = if (dataCol >= 0) cursor.getString(dataCol) else null
+                val volumeName = if (volumeCol >= 0) cursor.getString(volumeCol) else null
+                val storage = detectStorageLocation(volumeName, dataPath)
                 val parentFile = dataPath?.let { File(it).parentFile }
 
                 val folderName = when {
@@ -152,8 +168,8 @@ object MediaScanner {
                 }
                 val folderKey = when {
                     parentFile != null -> parentFile.absolutePath
-                    bucketIdCol >= 0 -> cursor.getString(bucketIdCol) ?: folderName
-                    else -> folderName
+                    bucketIdCol >= 0 -> "${storage.name}:${cursor.getString(bucketIdCol) ?: folderName}"
+                    else -> "${storage.name}:$folderName"
                 }
 
                 val ext = name.substringAfterLast('.', "").uppercase()
@@ -169,11 +185,33 @@ object MediaScanner {
                         folderKey = folderKey,
                         folderName = folderName,
                         extension = ext,
+                        storageLocation = storage,
                         artist = artist
                     )
                 )
             }
         }
         return result
+    }
+
+    private fun detectStorageLocation(volumeName: String?, dataPath: String?): StorageLocation {
+        if (!volumeName.isNullOrBlank()) {
+            return if (volumeName.equals("external_primary", ignoreCase = true)) {
+                StorageLocation.INTERNAL
+            } else {
+                StorageLocation.SD_CARD
+            }
+        }
+        if (!dataPath.isNullOrBlank()) {
+            if (dataPath.startsWith("/storage/emulated/", ignoreCase = true) ||
+                dataPath.startsWith("/sdcard/", ignoreCase = true)
+            ) {
+                return StorageLocation.INTERNAL
+            }
+            if (dataPath.startsWith("/storage/", ignoreCase = true)) {
+                return StorageLocation.SD_CARD
+            }
+        }
+        return StorageLocation.INTERNAL
     }
 }

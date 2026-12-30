@@ -31,10 +31,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.CalendarMonth
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.LibraryMusic
+import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.SdCard
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.VideoFile
 import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.Button
@@ -42,12 +46,14 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -72,6 +78,7 @@ import com.vexelflow.player.data.MediaScanner
 import com.vexelflow.player.model.MediaFolder
 import com.vexelflow.player.model.MediaItemLocal
 import com.vexelflow.player.model.MediaType
+import com.vexelflow.player.model.StorageLocation
 import com.vexelflow.player.ui.history.HistoryScreen
 import com.vexelflow.player.ui.player.AudioPlayerScreen
 import com.vexelflow.player.ui.player.VideoPlayerScreen
@@ -89,9 +96,14 @@ fun LibraryScreen() {
     var isLoading by remember { mutableStateOf(false) }
     var refreshTrigger by remember { mutableIntStateOf(0) }
 
+    var isSearchOpen by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+    var storageFilter by remember { mutableIntStateOf(0) } // 0 = Todo, 1 = Interno, 2 = SD
+
     var activePlaylist by remember { mutableStateOf<List<MediaItemLocal>>(emptyList()) }
     var activeIndex by remember { mutableIntStateOf(-1) }
     var activePlayerType by remember { mutableStateOf<MediaType?>(null) }
+    var activeFolderTitle by remember { mutableStateOf("Vexel Flow") }
 
     val currentMediaType = if (activeTab == 1) MediaType.AUDIO else MediaType.VIDEO
 
@@ -115,11 +127,38 @@ fun LibraryScreen() {
         }
     }
 
+    val filteredFolders = remember(folders, storageFilter, searchQuery) {
+        val byStorage = when (storageFilter) {
+            1 -> folders.filter { it.storageLocation == StorageLocation.INTERNAL }
+            2 -> folders.filter { it.storageLocation == StorageLocation.SD_CARD }
+            else -> folders
+        }
+        val q = searchQuery.trim()
+        if (q.isBlank()) byStorage
+        else byStorage.filter { it.name.contains(q, ignoreCase = true) }
+    }
+
+    val globalMatchingFiles = remember(folders, storageFilter, searchQuery, selectedFolder) {
+        val q = searchQuery.trim()
+        if (selectedFolder != null || q.isBlank()) emptyList()
+        else {
+            val baseFolders = when (storageFilter) {
+                1 -> folders.filter { it.storageLocation == StorageLocation.INTERNAL }
+                2 -> folders.filter { it.storageLocation == StorageLocation.SD_CARD }
+                else -> folders
+            }
+            baseFolders.flatMap { it.items }.filter { item ->
+                item.name.contains(q, ignoreCase = true) ||
+                    (item.artist?.contains(q, ignoreCase = true) == true)
+            }
+        }
+    }
+
     if (activePlayerType == MediaType.VIDEO && activeIndex in activePlaylist.indices) {
         VideoPlayerScreen(
             playlist = activePlaylist,
             initialIndex = activeIndex,
-            folderName = selectedFolder?.name ?: "Videos",
+            folderName = activeFolderTitle,
             onClose = {
                 activePlayerType = null
                 activeIndex = -1
@@ -132,7 +171,7 @@ fun LibraryScreen() {
         AudioPlayerScreen(
             playlist = activePlaylist,
             initialIndex = activeIndex,
-            folderName = selectedFolder?.name ?: "Audio",
+            folderName = activeFolderTitle,
             onClose = {
                 activePlayerType = null
                 activeIndex = -1
@@ -141,8 +180,14 @@ fun LibraryScreen() {
         return
     }
 
-    BackHandler(enabled = selectedFolder != null && activeTab != 2) {
-        selectedFolder = null
+    BackHandler(enabled = (selectedFolder != null || isSearchOpen) && activeTab != 2) {
+        if (isSearchOpen && searchQuery.isNotBlank()) {
+            searchQuery = ""
+        } else if (isSearchOpen) {
+            isSearchOpen = false
+        } else {
+            selectedFolder = null
+        }
     }
 
     Scaffold(
@@ -178,9 +223,9 @@ fun LibraryScreen() {
                         val subtitle = when {
                             activeTab == 2 -> "Registro offline de precisión"
                             !hasPermission -> "Permiso requerido"
-                            selectedFolder != null -> "${selectedFolder!!.items.size} archivos"
-                            activeTab == 0 -> "${folders.size} carpetas de video"
-                            else -> "${folders.size} carpetas de audio"
+                            selectedFolder != null -> "${selectedFolder!!.items.size} archivos • ${selectedFolder!!.storageLocation.label}"
+                            activeTab == 0 -> "${filteredFolders.size} carpetas de video"
+                            else -> "${filteredFolders.size} carpetas de audio"
                         }
                         Text(
                             text = subtitle,
@@ -191,6 +236,17 @@ fun LibraryScreen() {
                 },
                 actions = {
                     if (hasPermission && activeTab != 2) {
+                        IconButton(
+                            onClick = {
+                                isSearchOpen = !isSearchOpen
+                                if (!isSearchOpen) searchQuery = ""
+                            }
+                        ) {
+                            Icon(
+                                imageVector = if (isSearchOpen) Icons.Rounded.Close else Icons.Rounded.Search,
+                                contentDescription = "Buscar"
+                            )
+                        }
                         IconButton(onClick = { refreshTrigger++ }) {
                             Icon(
                                 imageVector = Icons.Rounded.Refresh,
@@ -211,6 +267,7 @@ fun LibraryScreen() {
                         onClick = {
                             activeTab = 0
                             selectedFolder = null
+                            searchQuery = ""
                         },
                         icon = {
                             Icon(
@@ -225,6 +282,7 @@ fun LibraryScreen() {
                         onClick = {
                             activeTab = 1
                             selectedFolder = null
+                            searchQuery = ""
                         },
                         icon = {
                             Icon(
@@ -252,85 +310,192 @@ fun LibraryScreen() {
             }
         }
     ) { innerPadding ->
-        Box(
+        Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
-            when {
-                activeTab == 2 -> {
-                    HistoryScreen()
-                }
-
-                !hasPermission -> {
-                    PermissionRequestView(
-                        onRequest = {
-                            permissionLauncher.launch(requiredPermissions())
-                        },
-                        onOpenSettings = {
-                            val intent = Intent(
-                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                                Uri.fromParts("package", context.packageName, null)
-                            )
-                            context.startActivity(intent)
-                        },
-                        onRecheck = {
-                            hasPermission = checkMediaPermission(context)
-                            if (hasPermission) refreshTrigger++
+            if (hasPermission && activeTab != 2 && isSearchOpen) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                    placeholder = {
+                        Text(
+                            if (selectedFolder != null) "Buscar archivo en esta carpeta..."
+                            else "Buscar carpeta, video o canción..."
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(Icons.Rounded.Search, contentDescription = null)
+                    },
+                    trailingIcon = {
+                        if (searchQuery.isNotEmpty()) {
+                            IconButton(onClick = { searchQuery = "" }) {
+                                Icon(Icons.Rounded.Close, contentDescription = "Limpiar")
+                            }
                         }
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp)
+                )
+            }
+
+            if (hasPermission && activeTab != 2 && selectedFolder == null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilterChip(
+                        selected = storageFilter == 0,
+                        onClick = { storageFilter = 0 },
+                        label = { Text("Todo") }
+                    )
+                    FilterChip(
+                        selected = storageFilter == 1,
+                        onClick = { storageFilter = 1 },
+                        label = { Text("Interno") }
+                    )
+                    FilterChip(
+                        selected = storageFilter == 2,
+                        onClick = { storageFilter = 2 },
+                        label = { Text("Tarjeta SD") }
                     )
                 }
+            }
 
-                isLoading -> {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        CircularProgressIndicator()
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                when {
+                    activeTab == 2 -> {
+                        HistoryScreen()
                     }
-                }
 
-                selectedFolder == null -> {
-                    if (folders.isEmpty()) {
-                        EmptyLibraryView(
-                            label = if (currentMediaType == MediaType.VIDEO) {
-                                "No se encontraron videos en el teléfono"
-                            } else {
-                                "No se encontraron audios en el teléfono"
+                    !hasPermission -> {
+                        PermissionRequestView(
+                            onRequest = {
+                                permissionLauncher.launch(requiredPermissions())
                             },
-                            onRefresh = { refreshTrigger++ }
-                        )
-                    } else {
-                        LazyColumn(
-                            contentPadding = PaddingValues(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            items(folders, key = { it.key }) { folder ->
-                                FolderCard(
-                                    folder = folder,
-                                    onClick = { selectedFolder = folder }
+                            onOpenSettings = {
+                                val intent = Intent(
+                                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                    Uri.fromParts("package", context.packageName, null)
                                 )
+                                context.startActivity(intent)
+                            },
+                            onRecheck = {
+                                hasPermission = checkMediaPermission(context)
+                                if (hasPermission) refreshTrigger++
+                            }
+                        )
+                    }
+
+                    isLoading -> {
+                        Box(
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CircularProgressIndicator()
+                        }
+                    }
+
+                    selectedFolder == null -> {
+                        if (filteredFolders.isEmpty() && globalMatchingFiles.isEmpty()) {
+                            EmptyLibraryView(
+                                label = when {
+                                    searchQuery.isNotBlank() -> "Sin resultados para \"$searchQuery\""
+                                    storageFilter == 2 -> "No se encontraron archivos en Tarjeta SD"
+                                    currentMediaType == MediaType.VIDEO -> "No se encontraron videos en el teléfono"
+                                    else -> "No se encontraron audios en el teléfono"
+                                },
+                                onRefresh = { refreshTrigger++ }
+                            )
+                        } else {
+                            LazyColumn(
+                                contentPadding = PaddingValues(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                if (filteredFolders.isNotEmpty()) {
+                                    if (searchQuery.isNotBlank()) {
+                                        item {
+                                            Text(
+                                                text = "Carpetas (${filteredFolders.size})",
+                                                style = MaterialTheme.typography.labelLarge,
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                    }
+                                    items(filteredFolders, key = { it.key }) { folder ->
+                                        FolderCard(
+                                            folder = folder,
+                                            onClick = { selectedFolder = folder }
+                                        )
+                                    }
+                                }
+                                if (globalMatchingFiles.isNotEmpty()) {
+                                    item {
+                                        Text(
+                                            text = "Archivos encontrados (${globalMatchingFiles.size})",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = MaterialTheme.colorScheme.secondary,
+                                            modifier = Modifier.padding(top = 6.dp)
+                                        )
+                                    }
+                                    items(globalMatchingFiles, key = { "search_${it.id}" }) { item ->
+                                        MediaFileCard(
+                                            item = item,
+                                            type = currentMediaType,
+                                            onClick = {
+                                                val parentItems = folders.find { it.key == item.folderKey }?.items ?: globalMatchingFiles
+                                                activePlaylist = parentItems
+                                                activeIndex = parentItems.indexOfFirst { it.id == item.id }.coerceAtLeast(0)
+                                                activeFolderTitle = item.folderName
+                                                activePlayerType = currentMediaType
+                                            }
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
-                }
 
-                else -> {
-                    val items = selectedFolder!!.items
-                    LazyColumn(
-                        contentPadding = PaddingValues(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        items(items, key = { it.id }) { item ->
-                            MediaFileCard(
-                                item = item,
-                                type = currentMediaType,
-                                onClick = {
-                                    activePlaylist = items
-                                    activeIndex = items.indexOfFirst { it.id == item.id }.coerceAtLeast(0)
-                                    activePlayerType = currentMediaType
-                                }
+                    else -> {
+                        val q = searchQuery.trim()
+                        val folderItems = if (q.isBlank()) {
+                            selectedFolder!!.items
+                        } else {
+                            selectedFolder!!.items.filter { item ->
+                                item.name.contains(q, ignoreCase = true) ||
+                                    (item.artist?.contains(q, ignoreCase = true) == true)
+                            }
+                        }
+                        if (folderItems.isEmpty()) {
+                            EmptyLibraryView(
+                                label = "Sin archivos que coincidan con \"$searchQuery\"",
+                                onRefresh = { searchQuery = "" }
                             )
+                        } else {
+                            LazyColumn(
+                                contentPadding = PaddingValues(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                items(folderItems, key = { it.id }) { item ->
+                                    MediaFileCard(
+                                        item = item,
+                                        type = currentMediaType,
+                                        onClick = {
+                                            val fullList = selectedFolder!!.items
+                                            activePlaylist = fullList
+                                            activeIndex = fullList.indexOfFirst { it.id == item.id }.coerceAtLeast(0)
+                                            activeFolderTitle = selectedFolder!!.name
+                                            activePlayerType = currentMediaType
+                                        }
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -344,6 +509,7 @@ private fun FolderCard(
     folder: MediaFolder,
     onClick: () -> Unit
 ) {
+    val isSd = folder.storageLocation == StorageLocation.SD_CARD
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -382,12 +548,46 @@ private fun FolderCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = "${folder.items.size} archivos • ${formatSize(folder.totalSizeBytes)}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Surface(
+                        color = if (isSd) {
+                            MaterialTheme.colorScheme.secondary.copy(alpha = 0.18f)
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.14f)
+                        },
+                        shape = RoundedCornerShape(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (isSd) Icons.Rounded.SdCard else Icons.Rounded.PhoneAndroid,
+                                contentDescription = null,
+                                tint = if (isSd) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(12.dp)
+                            )
+                            Text(
+                                text = folder.storageLocation.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (isSd) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                    Text(
+                        text = "${folder.items.size} archivos • ${formatSize(folder.totalSizeBytes)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
     }

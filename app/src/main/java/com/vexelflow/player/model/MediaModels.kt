@@ -7,6 +7,11 @@ enum class MediaType {
     AUDIO
 }
 
+enum class StorageLocation(val label: String) {
+    INTERNAL("Interno"),
+    SD_CARD("Tarjeta SD")
+}
+
 data class MediaItemLocal(
     val id: Long,
     val name: String,
@@ -16,12 +21,14 @@ data class MediaItemLocal(
     val folderKey: String,
     val folderName: String,
     val extension: String,
+    val storageLocation: StorageLocation = StorageLocation.INTERNAL,
     val artist: String? = null
 )
 
 data class MediaFolder(
     val key: String,
     val name: String,
+    val storageLocation: StorageLocation = StorageLocation.INTERNAL,
     val items: List<MediaItemLocal>
 ) {
     val totalSizeBytes: Long get() = items.sumOf { it.sizeBytes }
