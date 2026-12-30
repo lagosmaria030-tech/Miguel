@@ -2,6 +2,8 @@ package com.vexelflow.player.ui.history
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,11 +14,14 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Backup
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -25,18 +30,23 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ScrollableTabRow
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -50,12 +60,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.vexelflow.player.data.db.BackupManager
 import com.vexelflow.player.data.db.MediaRegistryEntity
 import com.vexelflow.player.data.db.PlaybackSessionEntity
 import com.vexelflow.player.history.data.HistoryRepository
 import com.vexelflow.player.history.domain.HistoryStatsSnapshot
+import com.vexelflow.player.history.domain.PlaybackCalculator
 import com.vexelflow.player.history.domain.StatsPeriod
 import com.vexelflow.player.model.MediaType
 import kotlinx.coroutines.launch
@@ -74,8 +86,8 @@ fun HistoryScreen() {
     val today = remember { LocalDate.now() }
     var currentMonth by remember { mutableStateOf(YearMonth.from(today)) }
     var selectedDate by remember { mutableStateOf(today) }
-    var selectedTab by remember { mutableIntStateOf(0) } // 0=Resumen, 1=Calendario, 2=Historial, 3=Estadísticas
-    var historyFilter by remember { mutableIntStateOf(0) } // 0=Todos, 1=Vídeos, 2=Audio
+    var selectedTab by remember { mutableIntStateOf(0) }
+    var historyFilter by remember { mutableIntStateOf(0) }
     var statsPeriod by remember { mutableStateOf(StatsPeriod.WEEKLY) }
 
     var selectedMediaDetail by remember { mutableStateOf<MediaRegistryEntity?>(null) }
@@ -337,7 +349,7 @@ private fun HistorySessionCard(
             .fillMaxWidth()
             .clickable(onClick = onItemClick),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-        border = androidx.compose.foundation.BorderStroke(1.dp, accent.copy(alpha = 0.28f)),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.28f)),
         shape = RoundedCornerShape(16.dp)
     ) {
         Column(Modifier.padding(14.dp)) {
@@ -355,7 +367,7 @@ private fun HistorySessionCard(
                 )
                 IconButton(onClick = onDeleteClick, modifier = Modifier.size(28.dp)) {
                     Icon(
-                        imageVector = androidx.compose.material.icons.Icons.Rounded.DeleteSweep,
+                        imageVector = Icons.Rounded.DeleteSweep,
                         contentDescription = "Eliminar del historial",
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(18.dp)
@@ -439,15 +451,15 @@ private fun HistoryBackupSheet(
             Button(onClick = onExport, modifier = Modifier.fillMaxWidth()) {
                 Text("Crear y exportar copia (JSON)")
             }
-            androidx.compose.material3.OutlinedButton(onClick = onImport, modifier = Modifier.fillMaxWidth()) {
+            OutlinedButton(onClick = onImport, modifier = Modifier.fillMaxWidth()) {
                 Text("Importar y restaurar información")
             }
-            androidx.compose.material3.HorizontalDivider(Modifier.padding(vertical = 4.dp))
+            HorizontalDivider(Modifier.padding(vertical = 4.dp))
             Text("Borrado selectivo del historial", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            androidx.compose.material3.OutlinedButton(onClick = onClearVideo, modifier = Modifier.fillMaxWidth()) {
+            OutlinedButton(onClick = onClearVideo, modifier = Modifier.fillMaxWidth()) {
                 Text("Borrar solo historial de Vídeos")
             }
-            androidx.compose.material3.OutlinedButton(onClick = onClearAudio, modifier = Modifier.fillMaxWidth()) {
+            OutlinedButton(onClick = onClearAudio, modifier = Modifier.fillMaxWidth()) {
                 Text("Borrar solo historial de Audio")
             }
         }
