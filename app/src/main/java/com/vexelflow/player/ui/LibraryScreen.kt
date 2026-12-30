@@ -30,6 +30,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AudioFile
+import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -71,6 +72,7 @@ import com.vexelflow.player.data.MediaScanner
 import com.vexelflow.player.model.MediaFolder
 import com.vexelflow.player.model.MediaItemLocal
 import com.vexelflow.player.model.MediaType
+import com.vexelflow.player.ui.history.HistoryScreen
 import com.vexelflow.player.ui.player.AudioPlayerScreen
 import com.vexelflow.player.ui.player.VideoPlayerScreen
 import java.util.Locale
@@ -81,7 +83,7 @@ fun LibraryScreen() {
     val context = LocalContext.current
 
     var hasPermission by remember { mutableStateOf(checkMediaPermission(context)) }
-    var activeType by remember { mutableIntStateOf(0) } // 0 = VIDEO, 1 = AUDIO
+    var activeTab by remember { mutableIntStateOf(0) }
     var folders by remember { mutableStateOf<List<MediaFolder>>(emptyList()) }
     var selectedFolder by remember { mutableStateOf<MediaFolder?>(null) }
     var isLoading by remember { mutableStateOf(false) }
@@ -91,7 +93,7 @@ fun LibraryScreen() {
     var activeIndex by remember { mutableIntStateOf(-1) }
     var activePlayerType by remember { mutableStateOf<MediaType?>(null) }
 
-    val currentType = if (activeType == 0) MediaType.VIDEO else MediaType.AUDIO
+    val currentMediaType = if (activeTab == 1) MediaType.AUDIO else MediaType.VIDEO
 
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
@@ -102,10 +104,10 @@ fun LibraryScreen() {
         }
     }
 
-    LaunchedEffect(hasPermission, currentType, refreshTrigger) {
-        if (hasPermission) {
+    LaunchedEffect(hasPermission, activeTab, refreshTrigger) {
+        if (hasPermission && activeTab != 2) {
             isLoading = true
-            folders = MediaScanner.scanFolders(context, currentType)
+            folders = MediaScanner.scanFolders(context, currentMediaType)
             selectedFolder = selectedFolder?.let { current ->
                 folders.find { it.key == current.key }
             }
@@ -139,7 +141,7 @@ fun LibraryScreen() {
         return
     }
 
-    BackHandler(enabled = selectedFolder != null) {
+    BackHandler(enabled = selectedFolder != null && activeTab != 2) {
         selectedFolder = null
     }
 
@@ -152,7 +154,7 @@ fun LibraryScreen() {
                     titleContentColor = MaterialTheme.colorScheme.onBackground
                 ),
                 navigationIcon = {
-                    if (selectedFolder != null) {
+                    if (selectedFolder != null && activeTab != 2) {
                         IconButton(onClick = { selectedFolder = null }) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
@@ -164,15 +166,20 @@ fun LibraryScreen() {
                 title = {
                     Column {
                         Text(
-                            text = selectedFolder?.name ?: "Vexel Flow",
+                            text = when {
+                                activeTab == 2 -> "Historial y Calendario"
+                                selectedFolder != null -> selectedFolder!!.name
+                                else -> "Vexel Flow"
+                            },
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         val subtitle = when {
+                            activeTab == 2 -> "Registro offline de precisión"
                             !hasPermission -> "Permiso requerido"
                             selectedFolder != null -> "${selectedFolder!!.items.size} archivos"
-                            currentType == MediaType.VIDEO -> "${folders.size} carpetas de video"
+                            activeTab == 0 -> "${folders.size} carpetas de video"
                             else -> "${folders.size} carpetas de audio"
                         }
                         Text(
@@ -183,7 +190,7 @@ fun LibraryScreen() {
                     }
                 },
                 actions = {
-                    if (hasPermission) {
+                    if (hasPermission && activeTab != 2) {
                         IconButton(onClick = { refreshTrigger++ }) {
                             Icon(
                                 imageVector = Icons.Rounded.Refresh,
@@ -195,14 +202,14 @@ fun LibraryScreen() {
             )
         },
         bottomBar = {
-            if (selectedFolder == null) {
+            if (selectedFolder == null || activeTab == 2) {
                 NavigationBar(
                     containerColor = MaterialTheme.colorScheme.surface
                 ) {
                     NavigationBarItem(
-                        selected = activeType == 0,
+                        selected = activeTab == 0,
                         onClick = {
-                            activeType = 0
+                            activeTab = 0
                             selectedFolder = null
                         },
                         icon = {
@@ -214,9 +221,9 @@ fun LibraryScreen() {
                         label = { Text("Videos") }
                     )
                     NavigationBarItem(
-                        selected = activeType == 1,
+                        selected = activeTab == 1,
                         onClick = {
-                            activeType = 1
+                            activeTab = 1
                             selectedFolder = null
                         },
                         icon = {
@@ -226,6 +233,20 @@ fun LibraryScreen() {
                             )
                         },
                         label = { Text("Audio") }
+                    )
+                    NavigationBarItem(
+                        selected = activeTab == 2,
+                        onClick = {
+                            activeTab = 2
+                            selectedFolder = null
+                        },
+                        icon = {
+                            Icon(
+                                imageVector = Icons.Rounded.CalendarMonth,
+                                contentDescription = "Historial"
+                            )
+                        },
+                        label = { Text("Historial") }
                     )
                 }
             }
@@ -237,6 +258,10 @@ fun LibraryScreen() {
                 .padding(innerPadding)
         ) {
             when {
+                activeTab == 2 -> {
+                    HistoryScreen()
+                }
+
                 !hasPermission -> {
                     PermissionRequestView(
                         onRequest = {
@@ -268,7 +293,7 @@ fun LibraryScreen() {
                 selectedFolder == null -> {
                     if (folders.isEmpty()) {
                         EmptyLibraryView(
-                            label = if (currentType == MediaType.VIDEO) {
+                            label = if (currentMediaType == MediaType.VIDEO) {
                                 "No se encontraron videos en el teléfono"
                             } else {
                                 "No se encontraron audios en el teléfono"
@@ -299,11 +324,11 @@ fun LibraryScreen() {
                         items(items, key = { it.id }) { item ->
                             MediaFileCard(
                                 item = item,
-                                type = currentType,
+                                type = currentMediaType,
                                 onClick = {
                                     activePlaylist = items
                                     activeIndex = items.indexOfFirst { it.id == item.id }.coerceAtLeast(0)
-                                    activePlayerType = currentType
+                                    activePlayerType = currentMediaType
                                 }
                             )
                         }

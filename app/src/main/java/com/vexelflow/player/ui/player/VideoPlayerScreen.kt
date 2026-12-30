@@ -87,7 +87,9 @@ import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import com.vexelflow.player.data.db.PlaybackTelemetryTracker
 import com.vexelflow.player.model.MediaItemLocal
+import com.vexelflow.player.model.MediaType
 import com.vexelflow.player.ui.components.SpeedSelectorSheet
 import com.vexelflow.player.ui.components.formatSpeedLabel
 import kotlinx.coroutines.delay
@@ -119,6 +121,13 @@ fun VideoPlayerScreen(
     var resizeMode by remember { mutableIntStateOf(AspectRatioFrameLayout.RESIZE_MODE_FIT) }
 
     val currentItem = playlist.getOrNull(currentIndex)
+    val telemetry = remember {
+        PlaybackTelemetryTracker(
+            context = context,
+            mediaType = MediaType.VIDEO,
+            folderName = folderName
+        )
+    }
 
     val exoPlayer = remember {
         ExoPlayer.Builder(context).build().apply {
@@ -138,6 +147,10 @@ fun VideoPlayerScreen(
     }
 
     DisposableEffect(Unit) {
+        playlist.getOrNull(initialIndex)?.let {
+            telemetry.startOrSwitchTrack(it, currentlyPlaying = exoPlayer.isPlaying)
+        }
+
         val window = activity?.window
         val insetsController = window?.let { WindowCompat.getInsetsController(it, view) }
         insetsController?.systemBarsBehavior =
@@ -147,12 +160,17 @@ fun VideoPlayerScreen(
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
+                telemetry.onIsPlayingChanged(playing)
             }
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 val idx = exoPlayer.currentMediaItemIndex
                 if (idx in playlist.indices) {
                     currentIndex = idx
+                    telemetry.startOrSwitchTrack(
+                        playlist[idx],
+                        currentlyPlaying = exoPlayer.isPlaying
+                    )
                 }
             }
         }
@@ -160,6 +178,7 @@ fun VideoPlayerScreen(
 
         onDispose {
             exoPlayer.removeListener(listener)
+            telemetry.stopAndFlush()
             exoPlayer.release()
             insetsController?.show(WindowInsetsCompat.Type.systemBars())
             activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
@@ -167,10 +186,17 @@ fun VideoPlayerScreen(
     }
 
     LaunchedEffect(exoPlayer) {
+        var tick = 0
         while (true) {
             if (!isSeeking) {
                 currentPosMs = exoPlayer.currentPosition.coerceAtLeast(0L)
-                durationMs = exoPlayer.duration.coerceAtLeast(0L)
+                val dur = exoPlayer.duration.coerceAtLeast(0L)
+                durationMs = dur
+                if (dur > 0L) telemetry.updateKnownDuration(dur)
+            }
+            tick++
+            if (tick % 40 == 0) {
+                telemetry.periodicCheckpoint()
             }
             delay(250L)
         }
@@ -242,7 +268,6 @@ fun VideoPlayerScreen(
                     .fillMaxSize()
                     .background(Color.Black.copy(alpha = 0.45f))
             ) {
-                // Barra superior
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -306,7 +331,6 @@ fun VideoPlayerScreen(
                     }
                 }
 
-                // Controles centrales
                 Row(
                     modifier = Modifier.align(Alignment.Center),
                     horizontalArrangement = Arrangement.spacedBy(20.dp),
@@ -379,7 +403,6 @@ fun VideoPlayerScreen(
                     }
                 }
 
-                // Barra inferior (progreso + velocidad + carrusel)
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -470,7 +493,6 @@ fun VideoPlayerScreen(
             }
         }
 
-        // Carrusel horizontal inmersivo (al deslizar hacia arriba)
         AnimatedVisibility(
             visible = showCarousel,
             enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),

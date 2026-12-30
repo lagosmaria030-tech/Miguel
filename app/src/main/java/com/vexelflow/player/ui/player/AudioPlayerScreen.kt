@@ -18,8 +18,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Forward10
@@ -68,7 +70,9 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
+import com.vexelflow.player.data.db.PlaybackTelemetryTracker
 import com.vexelflow.player.model.MediaItemLocal
+import com.vexelflow.player.model.MediaType
 import com.vexelflow.player.ui.components.SpeedSelectorSheet
 import com.vexelflow.player.ui.components.formatSpeedLabel
 import kotlinx.coroutines.delay
@@ -94,6 +98,13 @@ fun AudioPlayerScreen(
     var showSpeedSheet by remember { mutableStateOf(false) }
 
     val currentItem = playlist.getOrNull(currentIndex)
+    val telemetry = remember {
+        PlaybackTelemetryTracker(
+            context = context,
+            mediaType = MediaType.AUDIO,
+            folderName = folderName
+        )
+    }
 
     val exoPlayer = remember {
         ExoPlayer.Builder(context).build().apply {
@@ -113,30 +124,46 @@ fun AudioPlayerScreen(
     }
 
     DisposableEffect(Unit) {
+        playlist.getOrNull(initialIndex)?.let {
+            telemetry.startOrSwitchTrack(it, currentlyPlaying = exoPlayer.isPlaying)
+        }
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
+                telemetry.onIsPlayingChanged(playing)
             }
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 val idx = exoPlayer.currentMediaItemIndex
                 if (idx in playlist.indices) {
                     currentIndex = idx
+                    telemetry.startOrSwitchTrack(
+                        playlist[idx],
+                        currentlyPlaying = exoPlayer.isPlaying
+                    )
                 }
             }
         }
         exoPlayer.addListener(listener)
         onDispose {
             exoPlayer.removeListener(listener)
+            telemetry.stopAndFlush()
             exoPlayer.release()
         }
     }
 
     LaunchedEffect(exoPlayer) {
+        var tick = 0
         while (true) {
             if (!isSeeking) {
                 currentPosMs = exoPlayer.currentPosition.coerceAtLeast(0L)
-                durationMs = exoPlayer.duration.coerceAtLeast(0L)
+                val dur = exoPlayer.duration.coerceAtLeast(0L)
+                durationMs = dur
+                if (dur > 0L) telemetry.updateKnownDuration(dur)
+            }
+            tick++
+            if (tick % 40 == 0) {
+                telemetry.periodicCheckpoint()
             }
             delay(250L)
         }
@@ -171,6 +198,35 @@ fun AudioPlayerScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
+                },
+                actions = {
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.2f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
+                        modifier = Modifier
+                            .padding(end = 10.dp)
+                            .clickable { showSpeedSheet = true }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Speed,
+                                contentDescription = "Velocidad",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = formatSpeedLabel(speed),
+                                color = MaterialTheme.colorScheme.primary,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
                 }
             )
         }
@@ -179,17 +235,15 @@ fun AudioPlayerScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .padding(horizontal = 20.dp),
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.SpaceBetween
+            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            Spacer(modifier = Modifier.height(8.dp))
-
-            // Portada minimalista AMOLED
             Box(
                 modifier = Modifier
-                    .size(190.dp)
-                    .clip(RoundedCornerShape(28.dp))
+                    .size(135.dp)
+                    .clip(RoundedCornerShape(24.dp))
                     .background(MaterialTheme.colorScheme.surfaceVariant),
                 contentAlignment = Alignment.Center
             ) {
@@ -197,11 +251,10 @@ fun AudioPlayerScreen(
                     imageVector = if (isPlaying) Icons.Rounded.GraphicEq else Icons.Rounded.MusicNote,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(86.dp)
+                    modifier = Modifier.size(64.dp)
                 )
             }
 
-            // Título y metadatos
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally
@@ -214,7 +267,7 @@ fun AudioPlayerScreen(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
-                Spacer(modifier = Modifier.height(6.dp))
+                Spacer(modifier = Modifier.height(4.dp))
                 Text(
                     text = buildString {
                         append(currentItem?.artist ?: "Artista desconocido")
@@ -230,7 +283,6 @@ fun AudioPlayerScreen(
                 )
             }
 
-            // Progreso y controles
             Column(modifier = Modifier.fillMaxWidth()) {
                 val activePos = if (isSeeking) seekPosMs else currentPosMs
                 Slider(
@@ -261,7 +313,7 @@ fun AudioPlayerScreen(
                     )
                 }
 
-                Spacer(modifier = Modifier.height(14.dp))
+                Spacer(modifier = Modifier.height(10.dp))
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -275,7 +327,7 @@ fun AudioPlayerScreen(
                         Icon(
                             imageVector = Icons.Rounded.SkipPrevious,
                             contentDescription = "Anterior",
-                            modifier = Modifier.size(34.dp)
+                            modifier = Modifier.size(32.dp)
                         )
                     }
                     IconButton(
@@ -286,14 +338,14 @@ fun AudioPlayerScreen(
                         Icon(
                             imageVector = Icons.Rounded.Replay10,
                             contentDescription = "-10s",
-                            modifier = Modifier.size(30.dp)
+                            modifier = Modifier.size(28.dp)
                         )
                     }
                     Surface(
                         shape = CircleShape,
                         color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier
-                            .size(68.dp)
+                            .size(64.dp)
                             .clickable {
                                 if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
                             }
@@ -303,7 +355,7 @@ fun AudioPlayerScreen(
                                 imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                                 contentDescription = "Play/Pausa",
                                 tint = MaterialTheme.colorScheme.onPrimary,
-                                modifier = Modifier.size(38.dp)
+                                modifier = Modifier.size(36.dp)
                             )
                         }
                     }
@@ -316,7 +368,7 @@ fun AudioPlayerScreen(
                         Icon(
                             imageVector = Icons.Rounded.Forward10,
                             contentDescription = "+10s",
-                            modifier = Modifier.size(30.dp)
+                            modifier = Modifier.size(28.dp)
                         )
                     }
                     IconButton(
@@ -326,12 +378,12 @@ fun AudioPlayerScreen(
                         Icon(
                             imageVector = Icons.Rounded.SkipNext,
                             contentDescription = "Siguiente",
-                            modifier = Modifier.size(34.dp)
+                            modifier = Modifier.size(32.dp)
                         )
                     }
                 }
 
-                Spacer(modifier = Modifier.height(14.dp))
+                Spacer(modifier = Modifier.height(10.dp))
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -349,11 +401,10 @@ fun AudioPlayerScreen(
                 }
             }
 
-            // Cola rápida horizontal de la carpeta
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(bottom = 14.dp)
+                    .padding(bottom = 12.dp)
             ) {
                 Text(
                     text = "Siguiente en $folderName",
