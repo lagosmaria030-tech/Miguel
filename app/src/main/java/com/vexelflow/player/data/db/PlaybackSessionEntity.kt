@@ -25,8 +25,8 @@ data class PlaybackSessionEntity(
     val year: Int,
     val month: Int,
     val dayOfMonth: Int,
-    @ColumnInfo(defaultValue = "") val mediaKey: String = "",
-    @ColumnInfo(defaultValue = "IN_PROGRESS") val status: String = "IN_PROGRESS",
+    @ColumnInfo(defaultValue = "''") val mediaKey: String = "",
+    @ColumnInfo(defaultValue = "'IN_PROGRESS'") val status: String = "IN_PROGRESS",
     @ColumnInfo(defaultValue = "0") val pausedMs: Long = 0L,
-    @ColumnInfo(defaultValue = "FOREGROUND") val playbackOrigin: String = "FOREGROUND"
+    @ColumnInfo(defaultValue = "'FOREGROUND'") val playbackOrigin: String = "FOREGROUND"
 )

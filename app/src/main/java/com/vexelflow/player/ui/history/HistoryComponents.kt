@@ -231,7 +231,7 @@ fun MediaDetailSheet(
             Spacer(Modifier.height(8.dp))
             Text("PROGRESO: $progressPct %", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(3.dp))
-            LinearProgressIndicator(progress = { progressPct / 100f }, modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)), color = accent)
+            LinearProgressIndicator(progress = progressPct / 100f, modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)), color = accent)
             Spacer(Modifier.height(12.dp))
             Text("SESIONES (${sessions.size})", style = MaterialTheme.typography.labelSmall, color = accent, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(6.dp))
