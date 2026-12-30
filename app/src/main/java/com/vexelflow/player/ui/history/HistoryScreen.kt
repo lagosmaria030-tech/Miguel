@@ -1,5 +1,8 @@
 package com.vexelflow.player.ui.history
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -16,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -23,20 +27,42 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.CloudDownload
+import androidx.compose.material.icons.rounded.CloudUpload
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.PauseCircleOutline
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.VideoFile
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -47,9 +73,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.vexelflow.player.data.db.BackupManager
+import com.vexelflow.player.data.db.DayMediaType
 import com.vexelflow.player.data.db.PlaybackSessionEntity
+import com.vexelflow.player.data.db.VideoSegmentEntity
 import com.vexelflow.player.data.db.VexelDatabase
 import com.vexelflow.player.model.MediaType
+import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.LocalDate
 import java.time.YearMonth
@@ -57,14 +87,24 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HistoryScreen() {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
     val dao = remember { VexelDatabase.getInstance(context).playbackSessionDao() }
 
     val today = remember { LocalDate.now() }
     var currentMonth by remember { mutableStateOf(YearMonth.from(today)) }
     var selectedDate by remember { mutableStateOf(today) }
+    var typeFilter by remember { mutableIntStateOf(0) } // 0 = Todos, 1 = Video, 2 = Audio
+
+    var showOptionsSheet by remember { mutableStateOf(false) }
+    var confirmClearType by remember { mutableStateOf<MediaType?>(null) }
+    var confirmDeleteSession by remember { mutableStateOf<PlaybackSessionEntity?>(null) }
+    var backupBannerDismissed by remember { mutableStateOf(false) }
+    var backupRefreshTick by remember { mutableIntStateOf(0) }
 
     val selectedDateKey = remember(selectedDate) {
         selectedDate.format(DateTimeFormatter.ofPattern("yyyy-MM-dd"))
@@ -76,88 +116,308 @@ fun HistoryScreen() {
     val totalSessions by dao.observeTotalSessionCount().collectAsState(initial = 0)
     val monthActiveMs by dao.observeMonthActiveMs(currentMonth.year, currentMonth.monthValue)
         .collectAsState(initial = 0L)
-    val activeDays by dao.observeActiveDaysInMonth(currentMonth.year, currentMonth.monthValue)
+    val dayTypes by dao.observeActiveDayTypesInMonth(currentMonth.year, currentMonth.monthValue)
         .collectAsState(initial = emptyList())
     val daySessions by dao.observeSessionsByDate(selectedDateKey)
         .collectAsState(initial = emptyList())
+    val daySegments by dao.observeSegmentsByDate(selectedDateKey)
+        .collectAsState(initial = emptyList())
 
-    val activeDaySet = remember(activeDays) { activeDays.toSet() }
-    val dayTotalActiveMs = remember(daySessions) { daySessions.sumOf { it.activeWatchedMs } }
-
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        item {
-            GlobalStatsSection(
-                totalActiveMs = totalActiveMs,
-                totalVideoMs = totalVideoMs,
-                totalAudioMs = totalAudioMs,
-                totalSessions = totalSessions
-            )
-        }
-
-        item {
-            MonthlyCalendarCard(
-                currentMonth = currentMonth,
-                selectedDate = selectedDate,
-                today = today,
-                activeDays = activeDaySet,
-                monthActiveMs = monthActiveMs,
-                onPreviousMonth = { currentMonth = currentMonth.minusMonths(1) },
-                onNextMonth = { currentMonth = currentMonth.plusMonths(1) },
-                onSelectDate = { date, monthChanged ->
-                    selectedDate = date
-                    if (monthChanged) {
-                        currentMonth = YearMonth.from(date)
-                    }
+    val exportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val res = BackupManager.exportToUri(context, uri)
+                backupRefreshTick++
+                res.onSuccess { count ->
+                    snackbarHostState.showSnackbar("Copia guardada ($count sesiones)")
+                }.onFailure { err ->
+                    snackbarHostState.showSnackbar("Error al guardar: ${err.message}")
                 }
-            )
-        }
-
-        item {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 4.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = formatSpanishFullDate(selectedDate),
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold
-                )
-                Text(
-                    text = "Activo: ${formatPrettyDuration(dayTotalActiveMs)}",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary,
-                    fontWeight = FontWeight.Bold
-                )
             }
         }
+    }
 
-        if (daySessions.isEmpty()) {
-            item {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceVariant
-                    ),
-                    shape = RoundedCornerShape(14.dp)
-                ) {
-                    Text(
-                        text = "Sin reproducciones registradas este día.",
-                        modifier = Modifier.padding(16.dp),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+    val importLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val res = BackupManager.importFromUri(context, uri)
+                res.onSuccess { count ->
+                    snackbarHostState.showSnackbar("Restauradas $count sesiones nuevas")
+                }.onFailure { err ->
+                    snackbarHostState.showSnackbar("Error al importar: ${err.message}")
+                }
+            }
+        }
+    }
+
+    val videoDaysSet = remember(dayTypes) {
+        dayTypes.filter { it.mediaType == MediaType.VIDEO.name }.map { it.dayOfMonth }.toSet()
+    }
+    val audioDaysSet = remember(dayTypes) {
+        dayTypes.filter { it.mediaType == MediaType.AUDIO.name }.map { it.dayOfMonth }.toSet()
+    }
+    val segmentsBySession = remember(daySegments) {
+        daySegments.groupBy { it.sessionId }
+    }
+    val filteredSessions = remember(daySessions, typeFilter) {
+        when (typeFilter) {
+            1 -> daySessions.filter { it.mediaType == MediaType.VIDEO.name }
+            2 -> daySessions.filter { it.mediaType == MediaType.AUDIO.name }
+            else -> daySessions
+        }
+    }
+    val dayTotalActiveMs = remember(filteredSessions) {
+        filteredSessions.sumOf { it.activeWatchedMs }
+    }
+    val showWeeklyReminder = remember(totalSessions, backupRefreshTick, backupBannerDismissed) {
+        !backupBannerDismissed && BackupManager.isWeeklyBackupDue(context, totalSessions)
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            if (showWeeklyReminder) {
+                item {
+                    WeeklyBackupBanner(
+                        onExportClick = {
+                            exportLauncher.launch("VexelFlow_Backup_${today}.json")
+                        },
+                        onDismiss = { backupBannerDismissed = true }
                     )
                 }
             }
-        } else {
-            items(daySessions, key = { it.id }) { session ->
-                SessionHistoryCard(session = session)
+
+            item {
+                GlobalStatsSection(
+                    totalActiveMs = totalActiveMs,
+                    totalVideoMs = totalVideoMs,
+                    totalAudioMs = totalAudioMs,
+                    totalSessions = totalSessions,
+                    onOpenOptions = { showOptionsSheet = true }
+                )
+            }
+
+            item {
+                MonthlyCalendarCard(
+                    currentMonth = currentMonth,
+                    selectedDate = selectedDate,
+                    today = today,
+                    videoDays = videoDaysSet,
+                    audioDays = audioDaysSet,
+                    monthActiveMs = monthActiveMs,
+                    onPreviousMonth = { currentMonth = currentMonth.minusMonths(1) },
+                    onNextMonth = { currentMonth = currentMonth.plusMonths(1) },
+                    onSelectDate = { date, monthChanged ->
+                        selectedDate = date
+                        if (monthChanged) {
+                            currentMonth = YearMonth.from(date)
+                        }
+                    }
+                )
+            }
+
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = formatSpanishFullDate(selectedDate),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "Activo: ${formatPrettyDuration(dayTotalActiveMs)}",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = typeFilter == 0,
+                            onClick = { typeFilter = 0 },
+                            label = { Text("Todos") }
+                        )
+                        FilterChip(
+                            selected = typeFilter == 1,
+                            onClick = { typeFilter = 1 },
+                            label = { Text("Videos") }
+                        )
+                        FilterChip(
+                            selected = typeFilter == 2,
+                            onClick = { typeFilter = 2 },
+                            label = { Text("Audio") }
+                        )
+                    }
+                }
+            }
+
+            if (filteredSessions.isEmpty()) {
+                item {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant
+                        ),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Text(
+                            text = "Sin reproducciones registradas en este filtro.",
+                            modifier = Modifier.padding(16.dp),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            } else {
+                items(filteredSessions, key = { it.id }) { session ->
+                    SessionHistoryCard(
+                        session = session,
+                        segments = segmentsBySession[session.id].orEmpty(),
+                        onDeleteClick = { confirmDeleteSession = session }
+                    )
+                }
+            }
+        }
+
+        SnackbarHost(
+            hostState = snackbarHostState,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(12.dp)
+        )
+    }
+
+    if (showOptionsSheet) {
+        val lastBackupMs = remember(backupRefreshTick) {
+            BackupManager.getLastBackupMs(context)
+        }
+        HistoryOptionsSheet(
+            lastBackupMs = lastBackupMs,
+            onExportBackup = {
+                showOptionsSheet = false
+                exportLauncher.launch("VexelFlow_Backup_${today}.json")
+            },
+            onImportBackup = {
+                showOptionsSheet = false
+                importLauncher.launch(arrayOf("application/json", "*/*"))
+            },
+            onClearVideos = {
+                showOptionsSheet = false
+                confirmClearType = MediaType.VIDEO
+            },
+            onClearAudio = {
+                showOptionsSheet = false
+                confirmClearType = MediaType.AUDIO
+            },
+            onDismiss = { showOptionsSheet = false }
+        )
+    }
+
+    confirmClearType?.let { targetType ->
+        val label = if (targetType == MediaType.VIDEO) "Videos" else "Audio"
+        AlertDialog(
+            onDismissRequest = { confirmClearType = null },
+            title = { Text("¿Borrar historial de $label?") },
+            text = {
+                Text(
+                    "Se eliminarán todos los registros de $label del calendario. " +
+                        "Tus archivos del teléfono NO se borran y el otro historial queda intacto."
+                )
+            },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626)),
+                    onClick = {
+                        confirmClearType = null
+                        scope.launch {
+                            dao.clearHistoryByType(targetType.name)
+                            snackbarHostState.showSnackbar("Historial de $label borrado")
+                        }
+                    }
+                ) { Text("Borrar $label") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmClearType = null }) {
+                    Text("Cancelar")
+                }
+            }
+        )
+    }
+
+    confirmDeleteSession?.let { target ->
+        AlertDialog(
+            onDismissRequest = { confirmDeleteSession = null },
+            title = { Text("¿Borrar este registro?") },
+            text = { Text(target.mediaTitle) },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626)),
+                    onClick = {
+                        confirmDeleteSession = null
+                        scope.launch {
+                            dao.deleteSessionWithSegments(target.id)
+                            snackbarHostState.showSnackbar("Registro eliminado")
+                        }
+                    }
+                ) { Text("Eliminar") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDeleteSession = null }) {
+                    Text("Cancelar")
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun WeeklyBackupBanner(
+    onExportClick: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+        ),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+        shape = RoundedCornerShape(14.dp)
+    ) {
+        Column(modifier = Modifier.padding(12.dp)) {
+            Text(
+                text = "Copia de seguridad semanal",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = "Guarda tu historial offline en un archivo .json en Descargas o tu SD.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = onExportClick) {
+                    Text("Guardar copia")
+                }
+                TextButton(onClick = onDismiss) {
+                    Text("Luego")
+                }
             }
         }
     }
@@ -168,7 +428,8 @@ private fun GlobalStatsSection(
     totalActiveMs: Long,
     totalVideoMs: Long,
     totalAudioMs: Long,
-    totalSessions: Int
+    totalSessions: Int,
+    onOpenOptions: () -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Card(
@@ -185,7 +446,7 @@ private fun GlobalStatsSection(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "Tiempo total en Vexel Flow",
                         style = MaterialTheme.typography.labelMedium,
@@ -198,18 +459,36 @@ private fun GlobalStatsSection(
                         fontWeight = FontWeight.ExtraBold,
                         color = MaterialTheme.colorScheme.primary
                     )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "$totalSessions sesiones registradas",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
                 Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                    modifier = Modifier.clickable(onClick = onOpenOptions)
                 ) {
-                    Text(
-                        text = "$totalSessions sesiones",
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                        fontWeight = FontWeight.Bold
-                    )
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Settings,
+                            contentDescription = "Opciones",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "Copia / Borrar",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
             }
         }
@@ -270,7 +549,8 @@ private fun MonthlyCalendarCard(
     currentMonth: YearMonth,
     selectedDate: LocalDate,
     today: LocalDate,
-    activeDays: Set<Int>,
+    videoDays: Set<Int>,
+    audioDays: Set<Int>,
     monthActiveMs: Long,
     onPreviousMonth: () -> Unit,
     onNextMonth: () -> Unit,
@@ -364,7 +644,8 @@ private fun MonthlyCalendarCard(
 
                         val isSelected = isCurrentMonth && cellDate == selectedDate
                         val isToday = isCurrentMonth && cellDate == today
-                        val hasActivity = isCurrentMonth && (displayDay in activeDays)
+                        val hasVideo = isCurrentMonth && (displayDay in videoDays)
+                        val hasAudio = isCurrentMonth && (displayDay in audioDays)
 
                         Box(
                             modifier = Modifier
@@ -390,7 +671,7 @@ private fun MonthlyCalendarCard(
                                 Text(
                                     text = displayDay.toString(),
                                     style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = if (isSelected || hasActivity) FontWeight.Bold else FontWeight.Normal,
+                                    fontWeight = if (isSelected || hasVideo || hasAudio) FontWeight.Bold else FontWeight.Normal,
                                     color = when {
                                         isSelected -> Color(0xFF0A1929)
                                         !isCurrentMonth && col == 0 -> sundayColor.copy(alpha = 0.42f)
@@ -399,32 +680,85 @@ private fun MonthlyCalendarCard(
                                         else -> MaterialTheme.colorScheme.onSurface
                                     }
                                 )
-                                if (hasActivity) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(5.dp)
-                                            .clip(CircleShape)
-                                            .background(
-                                                if (isSelected) Color(0xFF0A1929)
-                                                else MaterialTheme.colorScheme.primary
+                                if (hasVideo || hasAudio) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                                        if (hasVideo) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(5.dp)
+                                                    .clip(CircleShape)
+                                                    .background(
+                                                        if (isSelected) Color(0xFF065F46)
+                                                        else MaterialTheme.colorScheme.primary
+                                                    )
                                             )
-                                    )
+                                        }
+                                        if (hasAudio) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(5.dp)
+                                                    .clip(CircleShape)
+                                                    .background(
+                                                        if (isSelected) Color(0xFF075985)
+                                                        else MaterialTheme.colorScheme.secondary
+                                                    )
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
                 }
             }
+
+            Spacer(modifier = Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primary)
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Text(
+                    text = "Video",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(modifier = Modifier.width(14.dp))
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.secondary)
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Text(
+                    text = "Audio",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
     }
 }
 
 @Composable
-private fun SessionHistoryCard(session: PlaybackSessionEntity) {
+private fun SessionHistoryCard(
+    session: PlaybackSessionEntity,
+    segments: List<VideoSegmentEntity>,
+    onDeleteClick: () -> Unit
+) {
     val isVideo = session.mediaType == MediaType.VIDEO.name
     val accent = if (isVideo) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary
-    val startTime = formatClockTime(session.startedAtMs)
-    val endTime = formatClockTime(session.endedAtMs)
+    val startTime = formatClockTime12h(session.startedAtMs)
+    val endTime = formatClockTime12h(session.endedAtMs)
+    var expanded by remember { mutableStateOf(false) }
 
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -466,6 +800,17 @@ private fun SessionHistoryCard(session: PlaybackSessionEntity) {
                         fontWeight = FontWeight.Bold
                     )
                 }
+                IconButton(
+                    onClick = onDeleteClick,
+                    modifier = Modifier.size(28.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.DeleteOutline,
+                        contentDescription = "Borrar registro",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.height(6.dp))
@@ -474,7 +819,7 @@ private fun SessionHistoryCard(session: PlaybackSessionEntity) {
                 text = "${session.folderName} • $startTime → $endTime",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
 
@@ -496,15 +841,173 @@ private fun SessionHistoryCard(session: PlaybackSessionEntity) {
                     fontWeight = FontWeight.Bold
                 )
             }
+
+            if (isVideo && segments.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                HorizontalDivider(color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.18f))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { expanded = !expanded }
+                        .padding(top = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PauseCircleOutline,
+                            contentDescription = null,
+                            tint = accent,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "Pausas y retornos (${segments.size})",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = accent,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    Icon(
+                        imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                        contentDescription = null,
+                        tint = accent,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+
+                AnimatedVisibility(visible = expanded) {
+                    Column(
+                        modifier = Modifier.padding(top = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        segments.forEachIndexed { idx, seg ->
+                            val label = if (idx == 0) "Inicio" else "Retomado #${idx + 1}"
+                            Surface(
+                                color = MaterialTheme.colorScheme.background.copy(alpha = 0.55f),
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.padding(8.dp)) {
+                                    Text(
+                                        text = "$label: ${formatClockTime12h(seg.startedAtMs)} → ${formatClockTime12h(seg.endedAtMs)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        text = "Visto ${formatMmSs(seg.watchedMs)} • En min ${formatMmSs(seg.pausedAtVideoPosMs)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
 
-private fun formatClockTime(epochMs: Long): String {
-    val formatter = DateTimeFormatter.ofPattern("HH:mm:ss")
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun HistoryOptionsSheet(
+    lastBackupMs: Long,
+    onExportBackup: () -> Unit,
+    onImportBackup: () -> Unit,
+    onClearVideos: () -> Unit,
+    onClearAudio: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surface
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = "Copias de seguridad y limpieza",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                text = if (lastBackupMs == 0L) {
+                    "Aún no has descargado una copia de seguridad."
+                } else {
+                    "Última copia: ${formatBackupDate(lastBackupMs)}"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            Button(
+                onClick = onExportBackup,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(Icons.Rounded.CloudDownload, contentDescription = null)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Descargar historial (.json)")
+            }
+
+            OutlinedButton(
+                onClick = onImportBackup,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(Icons.Rounded.CloudUpload, contentDescription = null)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Restaurar desde archivo (.json)")
+            }
+
+            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+
+            Text(
+                text = "Borrar historial por separado",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            OutlinedButton(
+                onClick = onClearVideos,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(Icons.Rounded.DeleteSweep, contentDescription = null)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Borrar solo historial de Videos")
+            }
+
+            OutlinedButton(
+                onClick = onClearAudio,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(Icons.Rounded.DeleteSweep, contentDescription = null)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Borrar solo historial de Audio")
+            }
+        }
+    }
+}
+
+private fun formatClockTime12h(epochMs: Long): String {
+    val formatter = DateTimeFormatter.ofPattern("h:mm:ss a", Locale.US)
     return Instant.ofEpochMilli(epochMs)
         .atZone(ZoneId.systemDefault())
         .toLocalTime()
+        .format(formatter)
+}
+
+private fun formatBackupDate(epochMs: Long): String {
+    val formatter = DateTimeFormatter.ofPattern("dd/MM/yyyy h:mm a", Locale.US)
+    return Instant.ofEpochMilli(epochMs)
+        .atZone(ZoneId.systemDefault())
         .format(formatter)
 }
 

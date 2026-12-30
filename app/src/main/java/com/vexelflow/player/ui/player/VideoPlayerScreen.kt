@@ -121,13 +121,6 @@ fun VideoPlayerScreen(
     var resizeMode by remember { mutableIntStateOf(AspectRatioFrameLayout.RESIZE_MODE_FIT) }
 
     val currentItem = playlist.getOrNull(currentIndex)
-    val telemetry = remember {
-        PlaybackTelemetryTracker(
-            context = context,
-            mediaType = MediaType.VIDEO,
-            folderName = folderName
-        )
-    }
 
     val exoPlayer = remember {
         ExoPlayer.Builder(context).build().apply {
@@ -144,6 +137,15 @@ fun VideoPlayerScreen(
             prepare()
             playWhenReady = true
         }
+    }
+
+    val telemetry = remember {
+        PlaybackTelemetryTracker(
+            context = context,
+            mediaType = MediaType.VIDEO,
+            folderName = folderName,
+            videoPosProvider = { exoPlayer.currentPosition }
+        )
     }
 
     DisposableEffect(Unit) {
