@@ -19,8 +19,14 @@ jobs:
           gradle-version: '8.11.1'
       - name: Build Debug APK
         run: gradle assembleDebug --no-daemon
+      - name: Rename APK with Version
+        id: meta
+        run: |
+          VER=$(grep 'versionName =' app/build.gradle.kts | head -n 1 | cut -d'"' -f2)
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          cp app/build/outputs/apk/debug/app-debug.apk "app/build/outputs/apk/debug/VexelFlow-v${VER}.apk"
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: app-debug
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: VexelFlow-v${{ steps.meta.outputs.version }}
+          path: app/build/outputs/apk/debug/VexelFlow-v${{ steps.meta.outputs.version }}.apk

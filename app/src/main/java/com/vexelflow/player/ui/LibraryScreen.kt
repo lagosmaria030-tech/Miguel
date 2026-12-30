@@ -98,7 +98,7 @@ fun LibraryScreen() {
 
     var isSearchOpen by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
-    var storageFilter by remember { mutableIntStateOf(0) } // 0 = Todo, 1 = Interno, 2 = SD
+    var storageFilter by remember { mutableIntStateOf(0) }
 
     var activePlaylist by remember { mutableStateOf<List<MediaItemLocal>>(emptyList()) }
     var activeIndex by remember { mutableIntStateOf(-1) }
