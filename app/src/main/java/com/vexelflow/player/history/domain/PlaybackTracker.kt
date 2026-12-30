@@ -9,6 +9,7 @@ import com.vexelflow.player.data.db.VideoSegmentEntity
 import com.vexelflow.player.data.db.VexelDatabase
 import com.vexelflow.player.model.MediaItemLocal
 import com.vexelflow.player.model.MediaType
+import com.vexelflow.player.service.PlaybackBridge
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -240,7 +241,6 @@ class PlaybackTracker(
             }
 
             val existingMedia = dao.getMediaItemOnce(mediaKey)
-            val newTotalEff = (existingMedia?.totalEffectiveMs ?: 0L) + (accumulatedEffectiveMs - (existingMedia?.let { 0L } ?: 0L))
             val sessionsForThis = dao.getSessionsForMediaOnce(mediaKey)
             val realTotalEff = sessionsForThis.sumOf { it.activeWatchedMs }
             val realSessionCount = sessionsForThis.size.coerceAtLeast(1)
