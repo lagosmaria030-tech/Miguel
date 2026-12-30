@@ -12,6 +12,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,11 +27,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.CalendarMonth
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.LibraryMusic
@@ -39,12 +43,16 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SdCard
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.StarBorder
 import androidx.compose.material.icons.rounded.VideoFile
 import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -61,33 +69,42 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.vexelflow.player.data.MediaScanner
+import com.vexelflow.player.data.db.FavoriteEntity
+import com.vexelflow.player.data.db.VexelDatabase
 import com.vexelflow.player.model.MediaFolder
 import com.vexelflow.player.model.MediaItemLocal
 import com.vexelflow.player.model.MediaType
+import com.vexelflow.player.model.SortOrder
 import com.vexelflow.player.model.StorageLocation
 import com.vexelflow.player.ui.history.HistoryScreen
 import com.vexelflow.player.ui.player.AudioPlayerScreen
 import com.vexelflow.player.ui.player.VideoPlayerScreen
+import kotlinx.coroutines.launch
 import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LibraryScreen() {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val dao = remember { VexelDatabase.getInstance(context).playbackSessionDao() }
 
     var hasPermission by remember { mutableStateOf(checkMediaPermission(context)) }
     var activeTab by remember { mutableIntStateOf(0) }
@@ -98,7 +115,9 @@ fun LibraryScreen() {
 
     var isSearchOpen by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
-    var storageFilter by remember { mutableIntStateOf(0) }
+    var libraryFilter by remember { mutableIntStateOf(0) }
+    var sortOrder by remember { mutableStateOf(SortOrder.NAME) }
+    var showSortMenu by remember { mutableStateOf(false) }
 
     var activePlaylist by remember { mutableStateOf<List<MediaItemLocal>>(emptyList()) }
     var activeIndex by remember { mutableIntStateOf(-1) }
@@ -107,86 +126,106 @@ fun LibraryScreen() {
 
     val currentMediaType = if (activeTab == 1) MediaType.AUDIO else MediaType.VIDEO
 
+    val favoriteKeysFlow = remember(currentMediaType) {
+        dao.observeFavoriteKeysByType(currentMediaType.name)
+    }
+    val favoriteKeysList by favoriteKeysFlow.collectAsState(initial = emptyList())
+    val favoriteKeySet = remember(favoriteKeysList) { favoriteKeysList.toSet() }
+
+    fun toggleFavorite(item: MediaItemLocal) {
+        val key = item.favoriteKey(currentMediaType)
+        scope.launch {
+            if (key in favoriteKeySet) dao.removeFavorite(key)
+            else dao.upsertFavorite(
+                FavoriteEntity(key, item.id, currentMediaType.name, item.name, System.currentTimeMillis())
+            )
+        }
+    }
+
     val permissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestMultiplePermissions()
+        ActivityResultContracts.RequestMultiplePermissions()
     ) {
         hasPermission = checkMediaPermission(context)
-        if (hasPermission) {
-            refreshTrigger++
-        }
+        if (hasPermission) refreshTrigger++
     }
 
     LaunchedEffect(hasPermission, activeTab, refreshTrigger) {
         if (hasPermission && activeTab != 2) {
             isLoading = true
             folders = MediaScanner.scanFolders(context, currentMediaType)
-            selectedFolder = selectedFolder?.let { current ->
-                folders.find { it.key == current.key }
-            }
+            selectedFolder = selectedFolder?.let { c -> folders.find { it.key == c.key } }
             isLoading = false
         }
     }
 
-    val filteredFolders = remember(folders, storageFilter, searchQuery) {
-        val byStorage = when (storageFilter) {
-            1 -> folders.filter { it.storageLocation == StorageLocation.INTERNAL }
-            2 -> folders.filter { it.storageLocation == StorageLocation.SD_CARD }
-            else -> folders
-        }
-        val q = searchQuery.trim()
-        if (q.isBlank()) byStorage
-        else byStorage.filter { it.name.contains(q, ignoreCase = true) }
+    fun sortItems(items: List<MediaItemLocal>): List<MediaItemLocal> = when (sortOrder) {
+        SortOrder.NAME -> items.sortedBy { it.name.lowercase() }
+        SortOrder.DATE -> items.sortedByDescending { it.dateModifiedSec }
+        SortOrder.SIZE -> items.sortedByDescending { it.sizeBytes }
+        SortOrder.DURATION -> items.sortedByDescending { it.durationMs }
     }
 
-    val globalMatchingFiles = remember(folders, storageFilter, searchQuery, selectedFolder) {
-        val q = searchQuery.trim()
-        if (selectedFolder != null || q.isBlank()) emptyList()
+    val sortedFilteredFolders = remember(folders, libraryFilter, searchQuery, sortOrder) {
+        if (libraryFilter == 3) emptyList()
         else {
-            val baseFolders = when (storageFilter) {
+            val base = when (libraryFilter) {
                 1 -> folders.filter { it.storageLocation == StorageLocation.INTERNAL }
                 2 -> folders.filter { it.storageLocation == StorageLocation.SD_CARD }
                 else -> folders
             }
-            baseFolders.flatMap { it.items }.filter { item ->
-                item.name.contains(q, ignoreCase = true) ||
-                    (item.artist?.contains(q, ignoreCase = true) == true)
+            val q = searchQuery.trim()
+            val byQ = if (q.isBlank()) base else base.filter { it.name.contains(q, true) }
+            when (sortOrder) {
+                SortOrder.NAME -> byQ.sortedBy { it.name.lowercase() }
+                SortOrder.DATE -> byQ.sortedByDescending { it.latestModifiedSec }
+                SortOrder.SIZE -> byQ.sortedByDescending { it.totalSizeBytes }
+                SortOrder.DURATION -> byQ.sortedByDescending { it.totalDurationMs }
             }
         }
     }
 
-    if (activePlayerType == MediaType.VIDEO && activeIndex in activePlaylist.indices) {
-        VideoPlayerScreen(
-            playlist = activePlaylist,
-            initialIndex = activeIndex,
-            folderName = activeFolderTitle,
-            onClose = {
-                activePlayerType = null
-                activeIndex = -1
-            }
-        )
-        return
+    val favoriteItems = remember(folders, favoriteKeySet, searchQuery, sortOrder, currentMediaType) {
+        val q = searchQuery.trim()
+        val favs = folders.flatMap { it.items }.filter { it.favoriteKey(currentMediaType) in favoriteKeySet }
+        val byQ = if (q.isBlank()) favs else favs.filter {
+            it.name.contains(q, true) || it.artist?.contains(q, true) == true
+        }
+        sortItems(byQ)
     }
 
-    if (activePlayerType == MediaType.AUDIO && activeIndex in activePlaylist.indices) {
-        AudioPlayerScreen(
-            playlist = activePlaylist,
-            initialIndex = activeIndex,
-            folderName = activeFolderTitle,
-            onClose = {
-                activePlayerType = null
-                activeIndex = -1
+    val globalMatchingFiles = remember(folders, libraryFilter, searchQuery, selectedFolder, sortOrder) {
+        val q = searchQuery.trim()
+        if (selectedFolder != null || q.isBlank() || libraryFilter == 3) emptyList()
+        else {
+            val base = when (libraryFilter) {
+                1 -> folders.filter { it.storageLocation == StorageLocation.INTERNAL }
+                2 -> folders.filter { it.storageLocation == StorageLocation.SD_CARD }
+                else -> folders
             }
-        )
+            sortItems(base.flatMap { it.items }.filter {
+                it.name.contains(q, true) || it.artist?.contains(q, true) == true
+            })
+        }
+    }
+
+    if (activePlayerType == MediaType.VIDEO && activeIndex in activePlaylist.indices) {
+        VideoPlayerScreen(activePlaylist, activeIndex, activeFolderTitle) {
+            activePlayerType = null; activeIndex = -1
+        }
+        return
+    }
+    if (activePlayerType == MediaType.AUDIO && activeIndex in activePlaylist.indices) {
+        AudioPlayerScreen(activePlaylist, activeIndex, activeFolderTitle) {
+            activePlayerType = null; activeIndex = -1
+        }
         return
     }
 
     BackHandler(enabled = (selectedFolder != null || isSearchOpen) && activeTab != 2) {
-        if (isSearchOpen && searchQuery.isNotBlank()) {
-            searchQuery = ""
-        } else if (isSearchOpen) {
-            isSearchOpen = false
-        } else {
-            selectedFolder = null
+        when {
+            isSearchOpen && searchQuery.isNotBlank() -> searchQuery = ""
+            isSearchOpen -> isSearchOpen = false
+            else -> selectedFolder = null
         }
     }
 
@@ -201,10 +240,7 @@ fun LibraryScreen() {
                 navigationIcon = {
                     if (selectedFolder != null && activeTab != 2) {
                         IconButton(onClick = { selectedFolder = null }) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                                contentDescription = "Volver"
-                            )
+                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Volver")
                         }
                     }
                 },
@@ -224,34 +260,38 @@ fun LibraryScreen() {
                             activeTab == 2 -> "Registro offline de precisión"
                             !hasPermission -> "Permiso requerido"
                             selectedFolder != null -> "${selectedFolder!!.items.size} archivos • ${selectedFolder!!.storageLocation.label}"
-                            activeTab == 0 -> "${filteredFolders.size} carpetas de video"
-                            else -> "${filteredFolders.size} carpetas de audio"
+                            libraryFilter == 3 -> "${favoriteItems.size} favoritos (${if (activeTab == 0) "Videos" else "Audio"})"
+                            activeTab == 0 -> "${sortedFilteredFolders.size} carpetas de video"
+                            else -> "${sortedFilteredFolders.size} carpetas de audio"
                         }
-                        Text(
-                            text = subtitle,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        Text(subtitle, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 },
                 actions = {
                     if (hasPermission && activeTab != 2) {
-                        IconButton(
-                            onClick = {
-                                isSearchOpen = !isSearchOpen
-                                if (!isSearchOpen) searchQuery = ""
+                        Box {
+                            IconButton(onClick = { showSortMenu = true }) {
+                                Icon(Icons.AutoMirrored.Rounded.Sort, contentDescription = "Ordenar")
                             }
-                        ) {
-                            Icon(
-                                imageVector = if (isSearchOpen) Icons.Rounded.Close else Icons.Rounded.Search,
-                                contentDescription = "Buscar"
-                            )
+                            DropdownMenu(expanded = showSortMenu, onDismissRequest = { showSortMenu = false }) {
+                                SortOrder.entries.forEach { option ->
+                                    DropdownMenuItem(
+                                        text = { Text(option.label) },
+                                        leadingIcon = {
+                                            if (sortOrder == option) {
+                                                Icon(Icons.Rounded.Check, null, tint = MaterialTheme.colorScheme.primary)
+                                            }
+                                        },
+                                        onClick = { sortOrder = option; showSortMenu = false }
+                                    )
+                                }
+                            }
+                        }
+                        IconButton(onClick = { isSearchOpen = !isSearchOpen; if (!isSearchOpen) searchQuery = "" }) {
+                            Icon(if (isSearchOpen) Icons.Rounded.Close else Icons.Rounded.Search, "Buscar")
                         }
                         IconButton(onClick = { refreshTrigger++ }) {
-                            Icon(
-                                imageVector = Icons.Rounded.Refresh,
-                                contentDescription = "Actualizar"
-                            )
+                            Icon(Icons.Rounded.Refresh, "Actualizar")
                         }
                     }
                 }
@@ -259,83 +299,46 @@ fun LibraryScreen() {
         },
         bottomBar = {
             if (selectedFolder == null || activeTab == 2) {
-                NavigationBar(
-                    containerColor = MaterialTheme.colorScheme.surface
-                ) {
+                NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
                     NavigationBarItem(
                         selected = activeTab == 0,
-                        onClick = {
-                            activeTab = 0
-                            selectedFolder = null
-                            searchQuery = ""
-                        },
-                        icon = {
-                            Icon(
-                                imageVector = Icons.Rounded.VideoLibrary,
-                                contentDescription = "Videos"
-                            )
-                        },
+                        onClick = { activeTab = 0; selectedFolder = null; searchQuery = "" },
+                        icon = { Icon(Icons.Rounded.VideoLibrary, "Videos") },
                         label = { Text("Videos") }
                     )
                     NavigationBarItem(
                         selected = activeTab == 1,
-                        onClick = {
-                            activeTab = 1
-                            selectedFolder = null
-                            searchQuery = ""
-                        },
-                        icon = {
-                            Icon(
-                                imageVector = Icons.Rounded.LibraryMusic,
-                                contentDescription = "Audio"
-                            )
-                        },
+                        onClick = { activeTab = 1; selectedFolder = null; searchQuery = "" },
+                        icon = { Icon(Icons.Rounded.LibraryMusic, "Audio") },
                         label = { Text("Audio") }
                     )
                     NavigationBarItem(
                         selected = activeTab == 2,
-                        onClick = {
-                            activeTab = 2
-                            selectedFolder = null
-                        },
-                        icon = {
-                            Icon(
-                                imageVector = Icons.Rounded.CalendarMonth,
-                                contentDescription = "Historial"
-                            )
-                        },
+                        onClick = { activeTab = 2; selectedFolder = null },
+                        icon = { Icon(Icons.Rounded.CalendarMonth, "Historial") },
                         label = { Text("Historial") }
                     )
                 }
             }
         }
     ) { innerPadding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-        ) {
+        Column(Modifier.fillMaxSize().padding(innerPadding)) {
             if (hasPermission && activeTab != 2 && isSearchOpen) {
                 OutlinedTextField(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
                     placeholder = {
-                        Text(
-                            if (selectedFolder != null) "Buscar archivo en esta carpeta..."
-                            else "Buscar carpeta, video o canción..."
-                        )
+                        Text(when {
+                            selectedFolder != null -> "Buscar archivo en esta carpeta..."
+                            libraryFilter == 3 -> "Buscar en favoritos..."
+                            else -> "Buscar carpeta, video o canción..."
+                        })
                     },
-                    leadingIcon = {
-                        Icon(Icons.Rounded.Search, contentDescription = null)
-                    },
+                    leadingIcon = { Icon(Icons.Rounded.Search, null) },
                     trailingIcon = {
                         if (searchQuery.isNotEmpty()) {
-                            IconButton(onClick = { searchQuery = "" }) {
-                                Icon(Icons.Rounded.Close, contentDescription = "Limpiar")
-                            }
+                            IconButton(onClick = { searchQuery = "" }) { Icon(Icons.Rounded.Close, "Limpiar") }
                         }
                     },
                     singleLine = true,
@@ -345,155 +348,107 @@ fun LibraryScreen() {
 
             if (hasPermission && activeTab != 2 && selectedFolder == null) {
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    FilterChip(selected = libraryFilter == 0, onClick = { libraryFilter = 0 }, label = { Text("Todo") })
+                    FilterChip(selected = libraryFilter == 1, onClick = { libraryFilter = 1 }, label = { Text("Interno") })
+                    FilterChip(selected = libraryFilter == 2, onClick = { libraryFilter = 2 }, label = { Text("Tarjeta SD") })
                     FilterChip(
-                        selected = storageFilter == 0,
-                        onClick = { storageFilter = 0 },
-                        label = { Text("Todo") }
-                    )
-                    FilterChip(
-                        selected = storageFilter == 1,
-                        onClick = { storageFilter = 1 },
-                        label = { Text("Interno") }
-                    )
-                    FilterChip(
-                        selected = storageFilter == 2,
-                        onClick = { storageFilter = 2 },
-                        label = { Text("Tarjeta SD") }
+                        selected = libraryFilter == 3,
+                        onClick = { libraryFilter = 3 },
+                        leadingIcon = {
+                            Icon(Icons.Rounded.Star, null, Modifier.size(16.dp), tint = if (libraryFilter == 3) Color(0xFFFACC15) else MaterialTheme.colorScheme.onSurfaceVariant)
+                        },
+                        label = { Text("Favoritos") }
                     )
                 }
             }
 
-            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            Box(Modifier.weight(1f).fillMaxWidth()) {
                 when {
-                    activeTab == 2 -> {
-                        HistoryScreen()
-                    }
-
-                    !hasPermission -> {
-                        PermissionRequestView(
-                            onRequest = {
-                                permissionLauncher.launch(requiredPermissions())
-                            },
-                            onOpenSettings = {
-                                val intent = Intent(
-                                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                                    Uri.fromParts("package", context.packageName, null)
-                                )
-                                context.startActivity(intent)
-                            },
-                            onRecheck = {
-                                hasPermission = checkMediaPermission(context)
-                                if (hasPermission) refreshTrigger++
+                    activeTab == 2 -> HistoryScreen()
+                    !hasPermission -> PermissionRequestView(
+                        onRequest = { permissionLauncher.launch(requiredPermissions()) },
+                        onOpenSettings = {
+                            context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null)))
+                        },
+                        onRecheck = { hasPermission = checkMediaPermission(context); if (hasPermission) refreshTrigger++ }
+                    )
+                    isLoading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+                    selectedFolder == null && libraryFilter == 3 -> {
+                        if (favoriteItems.isEmpty()) {
+                            EmptyLibraryView(
+                                label = if (activeTab == 0) "Aún no tienes videos favoritos. Toca la estrella en cualquier video."
+                                else "Aún no tienes canciones favoritas. Toca la estrella en cualquier audio.",
+                                onRefresh = { libraryFilter = 0 }
+                            )
+                        } else {
+                            LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                items(favoriteItems, key = { "fav_${it.id}" }) { item ->
+                                    MediaFileCard(item, currentMediaType, true, { toggleFavorite(item) }) {
+                                        activePlaylist = favoriteItems
+                                        activeIndex = favoriteItems.indexOfFirst { it.id == item.id }.coerceAtLeast(0)
+                                        activeFolderTitle = if (activeTab == 0) "Videos Favoritos" else "Audio Favoritos"
+                                        activePlayerType = currentMediaType
+                                    }
+                                }
                             }
-                        )
-                    }
-
-                    isLoading -> {
-                        Box(
-                            modifier = Modifier.fillMaxSize(),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            CircularProgressIndicator()
                         }
                     }
-
                     selectedFolder == null -> {
-                        if (filteredFolders.isEmpty() && globalMatchingFiles.isEmpty()) {
+                        if (sortedFilteredFolders.isEmpty() && globalMatchingFiles.isEmpty()) {
                             EmptyLibraryView(
                                 label = when {
                                     searchQuery.isNotBlank() -> "Sin resultados para \"$searchQuery\""
-                                    storageFilter == 2 -> "No se encontraron archivos en Tarjeta SD"
+                                    libraryFilter == 2 -> "No se encontraron archivos en Tarjeta SD"
                                     currentMediaType == MediaType.VIDEO -> "No se encontraron videos en el teléfono"
                                     else -> "No se encontraron audios en el teléfono"
                                 },
                                 onRefresh = { refreshTrigger++ }
                             )
                         } else {
-                            LazyColumn(
-                                contentPadding = PaddingValues(16.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                if (filteredFolders.isNotEmpty()) {
+                            LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                if (sortedFilteredFolders.isNotEmpty()) {
                                     if (searchQuery.isNotBlank()) {
-                                        item {
-                                            Text(
-                                                text = "Carpetas (${filteredFolders.size})",
-                                                style = MaterialTheme.typography.labelLarge,
-                                                color = MaterialTheme.colorScheme.primary
-                                            )
-                                        }
+                                        item { Text("Carpetas (${sortedFilteredFolders.size})", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary) }
                                     }
-                                    items(filteredFolders, key = { it.key }) { folder ->
-                                        FolderCard(
-                                            folder = folder,
-                                            onClick = { selectedFolder = folder }
-                                        )
+                                    items(sortedFilteredFolders, key = { it.key }) { folder ->
+                                        FolderCard(folder) { selectedFolder = folder }
                                     }
                                 }
                                 if (globalMatchingFiles.isNotEmpty()) {
-                                    item {
-                                        Text(
-                                            text = "Archivos encontrados (${globalMatchingFiles.size})",
-                                            style = MaterialTheme.typography.labelLarge,
-                                            color = MaterialTheme.colorScheme.secondary,
-                                            modifier = Modifier.padding(top = 6.dp)
-                                        )
-                                    }
+                                    item { Text("Archivos encontrados (${globalMatchingFiles.size})", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.secondary, modifier = Modifier.padding(top = 6.dp)) }
                                     items(globalMatchingFiles, key = { "search_${it.id}" }) { item ->
-                                        MediaFileCard(
-                                            item = item,
-                                            type = currentMediaType,
-                                            onClick = {
-                                                val parentItems = folders.find { it.key == item.folderKey }?.items ?: globalMatchingFiles
-                                                activePlaylist = parentItems
-                                                activeIndex = parentItems.indexOfFirst { it.id == item.id }.coerceAtLeast(0)
-                                                activeFolderTitle = item.folderName
-                                                activePlayerType = currentMediaType
-                                            }
-                                        )
+                                        MediaFileCard(item, currentMediaType, item.favoriteKey(currentMediaType) in favoriteKeySet, { toggleFavorite(item) }) {
+                                            val parent = folders.find { it.key == item.folderKey }?.items ?: globalMatchingFiles
+                                            activePlaylist = sortItems(parent)
+                                            activeIndex = activePlaylist.indexOfFirst { it.id == item.id }.coerceAtLeast(0)
+                                            activeFolderTitle = item.folderName
+                                            activePlayerType = currentMediaType
+                                        }
                                     }
                                 }
                             }
                         }
                     }
-
                     else -> {
                         val q = searchQuery.trim()
-                        val folderItems = if (q.isBlank()) {
-                            selectedFolder!!.items
-                        } else {
-                            selectedFolder!!.items.filter { item ->
-                                item.name.contains(q, ignoreCase = true) ||
-                                    (item.artist?.contains(q, ignoreCase = true) == true)
-                            }
+                        val raw = if (q.isBlank()) selectedFolder!!.items else selectedFolder!!.items.filter {
+                            it.name.contains(q, true) || it.artist?.contains(q, true) == true
                         }
-                        if (folderItems.isEmpty()) {
-                            EmptyLibraryView(
-                                label = "Sin archivos que coincidan con \"$searchQuery\"",
-                                onRefresh = { searchQuery = "" }
-                            )
+                        val sortedList = sortItems(raw)
+                        if (sortedList.isEmpty()) {
+                            EmptyLibraryView("Sin archivos que coincidan con \"$searchQuery\"") { searchQuery = "" }
                         } else {
-                            LazyColumn(
-                                contentPadding = PaddingValues(16.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                items(folderItems, key = { it.id }) { item ->
-                                    MediaFileCard(
-                                        item = item,
-                                        type = currentMediaType,
-                                        onClick = {
-                                            val fullList = selectedFolder!!.items
-                                            activePlaylist = fullList
-                                            activeIndex = fullList.indexOfFirst { it.id == item.id }.coerceAtLeast(0)
-                                            activeFolderTitle = selectedFolder!!.name
-                                            activePlayerType = currentMediaType
-                                        }
-                                    )
+                            LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                items(sortedList, key = { it.id }) { item ->
+                                    MediaFileCard(item, currentMediaType, item.favoriteKey(currentMediaType) in favoriteKeySet, { toggleFavorite(item) }) {
+                                        activePlaylist = sortedList
+                                        activeIndex = sortedList.indexOfFirst { it.id == item.id }.coerceAtLeast(0)
+                                        activeFolderTitle = selectedFolder!!.name
+                                        activePlayerType = currentMediaType
+                                    }
                                 }
                             }
                         }
@@ -505,24 +460,15 @@ fun LibraryScreen() {
 }
 
 @Composable
-private fun FolderCard(
-    folder: MediaFolder,
-    onClick: () -> Unit
-) {
+private fun FolderCard(folder: MediaFolder, onClick: () -> Unit) {
     val isSd = folder.storageLocation == StorageLocation.SD_CARD
     Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant
-        ),
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
         shape = RoundedCornerShape(14.dp)
     ) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(14.dp),
+            modifier = Modifier.fillMaxWidth().padding(14.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
@@ -532,33 +478,15 @@ private fun FolderCard(
                     .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Folder,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(26.dp)
-                )
+                Icon(Icons.Rounded.Folder, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(26.dp))
             }
-            Spacer(modifier = Modifier.width(14.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = folder.name,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f)) {
+                Text(folder.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Spacer(Modifier.height(4.dp))
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Surface(
-                        color = if (isSd) {
-                            MaterialTheme.colorScheme.secondary.copy(alpha = 0.18f)
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.14f)
-                        },
+                        color = if (isSd) MaterialTheme.colorScheme.secondary.copy(alpha = 0.18f) else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.14f),
                         shape = RoundedCornerShape(6.dp)
                     ) {
                         Row(
@@ -597,59 +525,39 @@ private fun FolderCard(
 private fun MediaFileCard(
     item: MediaItemLocal,
     type: MediaType,
+    isFavorite: Boolean,
+    onToggleFavorite: () -> Unit,
     onClick: () -> Unit
 ) {
     Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant
-        ),
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
         shape = RoundedCornerShape(14.dp)
     ) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(12.dp),
+            modifier = Modifier.fillMaxWidth().padding(start = 12.dp, top = 10.dp, bottom = 10.dp, end = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
                 modifier = Modifier
-                    .size(44.dp)
+                    .size(42.dp)
                     .clip(RoundedCornerShape(10.dp))
                     .background(MaterialTheme.colorScheme.secondary.copy(alpha = 0.14f)),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    imageVector = if (type == MediaType.VIDEO) {
-                        Icons.Rounded.VideoFile
-                    } else {
-                        Icons.Rounded.AudioFile
-                    },
+                    imageVector = if (type == MediaType.VIDEO) Icons.Rounded.VideoFile else Icons.Rounded.AudioFile,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.secondary
                 )
             }
-            Spacer(modifier = Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = item.name,
-                    style = MaterialTheme.typography.bodyLarge,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(item.name, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Spacer(Modifier.height(4.dp))
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (item.extension.isNotBlank()) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
-                            shape = RoundedCornerShape(6.dp)
-                        ) {
+                        Surface(color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f), shape = RoundedCornerShape(6.dp)) {
                             Text(
                                 text = item.extension,
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
@@ -668,145 +576,76 @@ private fun MediaFileCard(
                             append(item.artist)
                         }
                     }
-                    Text(
-                        text = meta,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Text(meta, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
-            Spacer(modifier = Modifier.width(8.dp))
-            Icon(
-                imageVector = Icons.Rounded.PlayArrow,
-                contentDescription = "Reproducir",
-                tint = MaterialTheme.colorScheme.primary
-            )
+            IconButton(onClick = onToggleFavorite, modifier = Modifier.size(36.dp)) {
+                Icon(
+                    imageVector = if (isFavorite) Icons.Rounded.Star else Icons.Rounded.StarBorder,
+                    contentDescription = "Favorito",
+                    tint = if (isFavorite) Color(0xFFFACC15) else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+            Icon(Icons.Rounded.PlayArrow, "Reproducir", tint = MaterialTheme.colorScheme.primary)
         }
     }
 }
 
 @Composable
-private fun PermissionRequestView(
-    onRequest: () -> Unit,
-    onOpenSettings: () -> Unit,
-    onRecheck: () -> Unit
-) {
+private fun PermissionRequestView(onRequest: () -> Unit, onOpenSettings: () -> Unit, onRecheck: () -> Unit) {
     Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(24.dp),
+        modifier = Modifier.fillMaxSize().padding(24.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Text(
-            text = "Acceso a tus archivos locales",
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.Bold
-        )
-        Spacer(modifier = Modifier.height(10.dp))
-        Text(
-            text = "Vexel Flow funciona 100% offline. Necesita permiso para listar tus carpetas de videos y música.",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Spacer(modifier = Modifier.height(20.dp))
-        Button(
-            onClick = onRequest,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Text("Conceder permiso")
-        }
-        Spacer(modifier = Modifier.height(8.dp))
-        OutlinedButton(
-            onClick = onOpenSettings,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Text("Abrir Ajustes de la app")
-        }
-        Spacer(modifier = Modifier.height(8.dp))
-        OutlinedButton(
-            onClick = onRecheck,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Text("Ya di permiso / Recargar")
-        }
+        Text("Acceso a tus archivos locales", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(10.dp))
+        Text("Vexel Flow funciona 100% offline. Necesita permiso para listar tus carpetas de videos y música.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.height(20.dp))
+        Button(onClick = onRequest, modifier = Modifier.fillMaxWidth()) { Text("Conceder permiso") }
+        Spacer(Modifier.height(8.dp))
+        OutlinedButton(onClick = onOpenSettings, modifier = Modifier.fillMaxWidth()) { Text("Abrir Ajustes de la app") }
+        Spacer(Modifier.height(8.dp))
+        OutlinedButton(onClick = onRecheck, modifier = Modifier.fillMaxWidth()) { Text("Ya di permiso / Recargar") }
     }
 }
 
 @Composable
-private fun EmptyLibraryView(
-    label: String,
-    onRefresh: () -> Unit
-) {
+private fun EmptyLibraryView(label: String, onRefresh: () -> Unit) {
     Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(24.dp),
+        modifier = Modifier.fillMaxSize().padding(24.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodyLarge,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Spacer(modifier = Modifier.height(16.dp))
-        Button(onClick = onRefresh) {
-            Text("Volver a escanear")
-        }
+        Text(label, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.height(16.dp))
+        Button(onClick = onRefresh) { Text("Volver a escanear") }
     }
 }
 
-private fun requiredPermissions(): Array<String> {
-    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        arrayOf(
-            Manifest.permission.READ_MEDIA_VIDEO,
-            Manifest.permission.READ_MEDIA_AUDIO
-        )
-    } else {
-        arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
-    }
-}
+private fun requiredPermissions(): Array<String> =
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        arrayOf(Manifest.permission.READ_MEDIA_VIDEO, Manifest.permission.READ_MEDIA_AUDIO)
+    } else arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
 
-private fun checkMediaPermission(context: Context): Boolean {
-    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        val videoGranted = ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.READ_MEDIA_VIDEO
-        ) == PackageManager.PERMISSION_GRANTED
-        val audioGranted = ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.READ_MEDIA_AUDIO
-        ) == PackageManager.PERMISSION_GRANTED
-        val partialGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED
-            ) == PackageManager.PERMISSION_GRANTED
-        } else {
-            false
-        }
-        videoGranted || audioGranted || partialGranted
-    } else {
-        ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.READ_EXTERNAL_STORAGE
-        ) == PackageManager.PERMISSION_GRANTED
-    }
-}
+private fun checkMediaPermission(context: Context): Boolean =
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        val v = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED
+        val a = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_AUDIO) == PackageManager.PERMISSION_GRANTED
+        val p = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) == PackageManager.PERMISSION_GRANTED
+        } else false
+        v || a || p
+    } else ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
 
 private fun formatDuration(ms: Long): String {
-    val totalSeconds = ms / 1000
-    val hours = totalSeconds / 3600
-    val minutes = (totalSeconds % 3600) / 60
-    val seconds = totalSeconds % 60
-    return if (hours > 0) {
-        String.format(Locale.US, "%d:%02d:%02d", hours, minutes, seconds)
-    } else {
-        String.format(Locale.US, "%02d:%02d", minutes, seconds)
-    }
+    val total = ms / 1000
+    val h = total / 3600
+    val m = (total % 3600) / 60
+    val s = total % 60
+    return if (h > 0) String.format(Locale.US, "%d:%02d:%02d", h, m, s)
+    else String.format(Locale.US, "%02d:%02d", m, s)
 }
 
 private fun formatSize(bytes: Long): String {

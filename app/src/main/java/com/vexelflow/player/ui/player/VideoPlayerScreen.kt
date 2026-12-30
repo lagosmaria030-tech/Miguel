@@ -38,7 +38,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AspectRatio
-import androidx.compose.material.icons.rounded.BrightnessHigh
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Forward10
@@ -50,7 +49,6 @@ import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.VideoFile
-import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
@@ -97,6 +95,7 @@ import com.vexelflow.player.data.db.PlaybackTelemetryTracker
 import com.vexelflow.player.model.MediaItemLocal
 import com.vexelflow.player.model.MediaType
 import com.vexelflow.player.ui.components.SpeedSelectorSheet
+import com.vexelflow.player.ui.components.VerticalGestureBar
 import com.vexelflow.player.ui.components.formatSpeedLabel
 import kotlinx.coroutines.delay
 import java.util.Locale
@@ -147,8 +146,10 @@ fun VideoPlayerScreen(
         }
     }
     var currentBrightness by remember { mutableFloatStateOf(initialBrightness) }
-    var gestureIndicatorText by remember { mutableStateOf<String?>(null) }
+    var showGestureBar by remember { mutableStateOf(false) }
     var isVolumeGesture by remember { mutableStateOf(false) }
+    var gestureProgress by remember { mutableFloatStateOf(0f) }
+    var gesturePercent by remember { mutableIntStateOf(0) }
     var gestureTick by remember { mutableIntStateOf(0) }
 
     val currentItem = playlist.getOrNull(currentIndex)
@@ -256,7 +257,7 @@ fun VideoPlayerScreen(
     LaunchedEffect(gestureTick) {
         if (gestureTick > 0) {
             delay(1000L)
-            gestureIndicatorText = null
+            showGestureBar = false
         }
     }
 
@@ -300,9 +301,10 @@ fun VideoPlayerScreen(
                                     lp.screenBrightness = currentBrightness
                                     win.attributes = lp
                                 }
-                                val pct = (currentBrightness * 100f).roundToInt().coerceIn(1, 100)
                                 isVolumeGesture = false
-                                gestureIndicatorText = "Brillo: $pct%"
+                                gestureProgress = currentBrightness
+                                gesturePercent = (currentBrightness * 100f).roundToInt().coerceIn(1, 100)
+                                showGestureBar = true
                                 gestureTick++
                             }
                             2 -> {
@@ -313,9 +315,10 @@ fun VideoPlayerScreen(
                                 if (targetVol != currentSysVol) {
                                     audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, 0)
                                 }
-                                val pct = ((targetVol.toFloat() / maxVolume) * 100f).roundToInt().coerceIn(0, 100)
                                 isVolumeGesture = true
-                                gestureIndicatorText = "Volumen: $pct%"
+                                gestureProgress = targetVol.toFloat() / maxVolume.toFloat()
+                                gesturePercent = (gestureProgress * 100f).roundToInt().coerceIn(0, 100)
+                                showGestureBar = true
                                 gestureTick++
                             }
                             3 -> {
@@ -404,35 +407,17 @@ fun VideoPlayerScreen(
             onOpenSpeed = { showSpeedSheet = true }
         )
 
-        gestureIndicatorText?.let { label ->
-            Surface(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .statusBarsPadding()
-                    .padding(top = 64.dp),
-                shape = RoundedCornerShape(24.dp),
-                color = Color.Black.copy(alpha = 0.78f),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.7f))
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(
-                        imageVector = if (isVolumeGesture) Icons.Rounded.VolumeUp else Icons.Rounded.BrightnessHigh,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Text(
-                        text = label,
-                        color = Color.White,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            }
+        AnimatedVisibility(
+            visible = showGestureBar,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.Center)
+        ) {
+            VerticalGestureBar(
+                isVolume = isVolumeGesture,
+                progress = gestureProgress,
+                percent = gesturePercent
+            )
         }
 
         FolderCarouselOverlay(

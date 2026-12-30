@@ -2,6 +2,7 @@ package com.vexelflow.player.data.db
 
 import androidx.room.Dao
 import androidx.room.Insert
+import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Transaction
 import androidx.room.Update
@@ -76,4 +77,16 @@ interface PlaybackSessionDao {
 
     @Query("SELECT * FROM video_segments ORDER BY sessionId ASC, segmentIndex ASC")
     suspend fun getAllSegmentsOnce(): List<VideoSegmentEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertFavorite(favorite: FavoriteEntity)
+
+    @Query("DELETE FROM favorites WHERE favKey = :favKey")
+    suspend fun removeFavorite(favKey: String)
+
+    @Query("SELECT favKey FROM favorites WHERE mediaType = :mediaType")
+    fun observeFavoriteKeysByType(mediaType: String): Flow<List<String>>
+
+    @Query("SELECT * FROM favorites ORDER BY addedAtMs DESC")
+    fun observeAllFavorites(): Flow<List<FavoriteEntity>>
 }

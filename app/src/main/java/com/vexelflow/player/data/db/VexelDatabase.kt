@@ -8,8 +8,8 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
-    entities = [PlaybackSessionEntity::class, VideoSegmentEntity::class],
-    version = 2,
+    entities = [PlaybackSessionEntity::class, VideoSegmentEntity::class, FavoriteEntity::class],
+    version = 3,
     exportSchema = false
 )
 abstract class VexelDatabase : RoomDatabase() {
@@ -30,6 +30,14 @@ abstract class VexelDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `favorites` (`favKey` TEXT NOT NULL, `mediaId` INTEGER NOT NULL, `mediaType` TEXT NOT NULL, `mediaTitle` TEXT NOT NULL, `addedAtMs` INTEGER NOT NULL, PRIMARY KEY(`favKey`))"
+                )
+            }
+        }
+
         fun getInstance(context: Context): VexelDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -37,7 +45,7 @@ abstract class VexelDatabase : RoomDatabase() {
                     VexelDatabase::class.java,
                     "vexel_flow_db"
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .build()
                     .also { INSTANCE = it }
             }

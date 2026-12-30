@@ -41,6 +41,7 @@ object MediaScanner {
             add(MediaStore.Video.Media.DISPLAY_NAME)
             add(MediaStore.Video.Media.DURATION)
             add(MediaStore.Video.Media.SIZE)
+            add(MediaStore.Video.Media.DATE_MODIFIED)
             @Suppress("DEPRECATION")
             add(MediaStore.Video.Media.DATA)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -57,6 +58,7 @@ object MediaScanner {
             val nameCol = cursor.getColumnIndex(MediaStore.Video.Media.DISPLAY_NAME)
             val durCol = cursor.getColumnIndex(MediaStore.Video.Media.DURATION)
             val sizeCol = cursor.getColumnIndex(MediaStore.Video.Media.SIZE)
+            val dateCol = cursor.getColumnIndex(MediaStore.Video.Media.DATE_MODIFIED)
             @Suppress("DEPRECATION")
             val dataCol = cursor.getColumnIndex(MediaStore.Video.Media.DATA)
             val bucketIdCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -74,6 +76,7 @@ object MediaScanner {
                 val name = if (nameCol >= 0) cursor.getString(nameCol) ?: "Video" else "Video"
                 val duration = if (durCol >= 0) cursor.getLong(durCol).coerceAtLeast(0L) else 0L
                 val size = if (sizeCol >= 0) cursor.getLong(sizeCol).coerceAtLeast(0L) else 0L
+                val dateMod = if (dateCol >= 0) cursor.getLong(dateCol).coerceAtLeast(0L) else 0L
                 val dataPath = if (dataCol >= 0) cursor.getString(dataCol) else null
                 val volumeName = if (volumeCol >= 0) cursor.getString(volumeCol) else null
                 val storage = detectStorageLocation(volumeName, dataPath)
@@ -103,7 +106,8 @@ object MediaScanner {
                         folderKey = folderKey,
                         folderName = folderName,
                         extension = ext,
-                        storageLocation = storage
+                        storageLocation = storage,
+                        dateModifiedSec = dateMod
                     )
                 )
             }
@@ -119,6 +123,7 @@ object MediaScanner {
             add(MediaStore.Audio.Media.DISPLAY_NAME)
             add(MediaStore.Audio.Media.DURATION)
             add(MediaStore.Audio.Media.SIZE)
+            add(MediaStore.Audio.Media.DATE_MODIFIED)
             add(MediaStore.Audio.Media.ARTIST)
             @Suppress("DEPRECATION")
             add(MediaStore.Audio.Media.DATA)
@@ -136,6 +141,7 @@ object MediaScanner {
             val nameCol = cursor.getColumnIndex(MediaStore.Audio.Media.DISPLAY_NAME)
             val durCol = cursor.getColumnIndex(MediaStore.Audio.Media.DURATION)
             val sizeCol = cursor.getColumnIndex(MediaStore.Audio.Media.SIZE)
+            val dateCol = cursor.getColumnIndex(MediaStore.Audio.Media.DATE_MODIFIED)
             val artistCol = cursor.getColumnIndex(MediaStore.Audio.Media.ARTIST)
             @Suppress("DEPRECATION")
             val dataCol = cursor.getColumnIndex(MediaStore.Audio.Media.DATA)
@@ -154,6 +160,7 @@ object MediaScanner {
                 val name = if (nameCol >= 0) cursor.getString(nameCol) ?: "Audio" else "Audio"
                 val duration = if (durCol >= 0) cursor.getLong(durCol).coerceAtLeast(0L) else 0L
                 val size = if (sizeCol >= 0) cursor.getLong(sizeCol).coerceAtLeast(0L) else 0L
+                val dateMod = if (dateCol >= 0) cursor.getLong(dateCol).coerceAtLeast(0L) else 0L
                 val rawArtist = if (artistCol >= 0) cursor.getString(artistCol) else null
                 val artist = if (rawArtist.isNullOrBlank() || rawArtist == "<unknown>") null else rawArtist
                 val dataPath = if (dataCol >= 0) cursor.getString(dataCol) else null
@@ -186,6 +193,7 @@ object MediaScanner {
                         folderName = folderName,
                         extension = ext,
                         storageLocation = storage,
+                        dateModifiedSec = dateMod,
                         artist = artist
                     )
                 )

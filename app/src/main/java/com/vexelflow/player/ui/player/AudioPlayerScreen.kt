@@ -1,5 +1,7 @@
 package com.vexelflow.player.ui.player
 
+import android.content.Context
+import android.media.AudioManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -73,6 +75,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import com.vexelflow.player.data.db.PlaybackTelemetryTracker
 import com.vexelflow.player.model.MediaItemLocal
 import com.vexelflow.player.model.MediaType
+import com.vexelflow.player.ui.components.HorizontalVolumeBar
 import com.vexelflow.player.ui.components.SpeedSelectorSheet
 import com.vexelflow.player.ui.components.formatSpeedLabel
 import kotlinx.coroutines.delay
@@ -87,6 +90,19 @@ fun AudioPlayerScreen(
     onClose: () -> Unit
 ) {
     val context = LocalContext.current
+    val audioManager = remember {
+        context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    }
+    val maxVolume = remember {
+        audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+    }
+
+    var currentVolume by remember {
+        mutableIntStateOf(audioManager.getStreamVolume(AudioManager.STREAM_MUSIC))
+    }
+    var lastNonZeroVolume by remember {
+        mutableIntStateOf(currentVolume.takeIf { it > 0 } ?: (maxVolume / 2).coerceAtLeast(1))
+    }
 
     var currentIndex by remember { mutableIntStateOf(initialIndex) }
     var isPlaying by remember { mutableStateOf(true) }
@@ -161,6 +177,11 @@ fun AudioPlayerScreen(
                 durationMs = dur
                 if (dur > 0L) telemetry.updateKnownDuration(dur)
             }
+            val sysVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+            if (sysVol != currentVolume) {
+                currentVolume = sysVol
+                if (sysVol > 0) lastNonZeroVolume = sysVol
+            }
             tick++
             if (tick % 40 == 0) {
                 telemetry.periodicCheckpoint()
@@ -231,232 +252,57 @@ fun AudioPlayerScreen(
             )
         }
     ) { innerPadding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 12.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(16.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(135.dp)
-                    .clip(RoundedCornerShape(24.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = if (isPlaying) Icons.Rounded.GraphicEq else Icons.Rounded.MusicNote,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(64.dp)
-                )
+        AudioPlayerBody(
+            modifier = Modifier.padding(innerPadding),
+            folderName = folderName,
+            playlist = playlist,
+            currentIndex = currentIndex,
+            currentItem = currentItem,
+            isPlaying = isPlaying,
+            activePosMs = if (isSeeking) seekPosMs else currentPosMs,
+            durationMs = durationMs,
+            speed = speed,
+            currentVolume = currentVolume,
+            maxVolume = maxVolume,
+            hasPrevious = exoPlayer.hasPreviousMediaItem(),
+            hasNext = exoPlayer.hasNextMediaItem(),
+            onVolumeChange = { newVol ->
+                val clamped = newVol.coerceIn(0, maxVolume)
+                currentVolume = clamped
+                if (clamped > 0) lastNonZeroVolume = clamped
+                audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, clamped, 0)
+            },
+            onToggleMute = {
+                val target = if (currentVolume > 0) 0 else lastNonZeroVolume
+                currentVolume = target
+                audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, target, 0)
+            },
+            onSeekChange = { pos ->
+                isSeeking = true
+                seekPosMs = pos
+            },
+            onSeekFinish = {
+                exoPlayer.seekTo(seekPosMs)
+                isSeeking = false
+            },
+            onPrevious = { exoPlayer.seekToPreviousMediaItem() },
+            onReplay10 = {
+                exoPlayer.seekTo((exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L))
+            },
+            onTogglePlay = {
+                if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
+            },
+            onForward10 = {
+                val maxDur = exoPlayer.duration.coerceAtLeast(0L)
+                exoPlayer.seekTo((exoPlayer.currentPosition + 10_000L).coerceAtMost(maxDur))
+            },
+            onNext = { exoPlayer.seekToNextMediaItem() },
+            onOpenSpeed = { showSpeedSheet = true },
+            onSelectTrack = { index ->
+                exoPlayer.seekToDefaultPosition(index)
+                exoPlayer.play()
             }
-
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Text(
-                    text = currentItem?.name ?: "Audio",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    textAlign = TextAlign.Center,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = buildString {
-                        append(currentItem?.artist ?: "Artista desconocido")
-                        if (!currentItem?.extension.isNullOrBlank()) {
-                            append(" • ")
-                            append(currentItem?.extension)
-                        }
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-
-            Column(modifier = Modifier.fillMaxWidth()) {
-                val activePos = if (isSeeking) seekPosMs else currentPosMs
-                Slider(
-                    value = activePos.toFloat(),
-                    onValueChange = {
-                        isSeeking = true
-                        seekPosMs = it.toLong()
-                    },
-                    onValueChangeFinished = {
-                        exoPlayer.seekTo(seekPosMs)
-                        isSeeking = false
-                    },
-                    valueRange = 0f..durationMs.coerceAtLeast(1L).toFloat()
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = formatAudioTime(activePos),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text(
-                        text = formatAudioTime(durationMs),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(10.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    IconButton(
-                        onClick = { exoPlayer.seekToPreviousMediaItem() },
-                        enabled = exoPlayer.hasPreviousMediaItem()
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.SkipPrevious,
-                            contentDescription = "Anterior",
-                            modifier = Modifier.size(32.dp)
-                        )
-                    }
-                    IconButton(
-                        onClick = {
-                            exoPlayer.seekTo((exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L))
-                        }
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Replay10,
-                            contentDescription = "-10s",
-                            modifier = Modifier.size(28.dp)
-                        )
-                    }
-                    Surface(
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier
-                            .size(64.dp)
-                            .clickable {
-                                if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
-                            }
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                contentDescription = "Play/Pausa",
-                                tint = MaterialTheme.colorScheme.onPrimary,
-                                modifier = Modifier.size(36.dp)
-                            )
-                        }
-                    }
-                    IconButton(
-                        onClick = {
-                            val maxDur = exoPlayer.duration.coerceAtLeast(0L)
-                            exoPlayer.seekTo((exoPlayer.currentPosition + 10_000L).coerceAtMost(maxDur))
-                        }
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Forward10,
-                            contentDescription = "+10s",
-                            modifier = Modifier.size(28.dp)
-                        )
-                    }
-                    IconButton(
-                        onClick = { exoPlayer.seekToNextMediaItem() },
-                        enabled = exoPlayer.hasNextMediaItem()
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.SkipNext,
-                            contentDescription = "Siguiente",
-                            modifier = Modifier.size(32.dp)
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(10.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.Center
-                ) {
-                    FilledTonalButton(onClick = { showSpeedSheet = true }) {
-                        Icon(
-                            imageVector = Icons.Rounded.Speed,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Velocidad: ${formatSpeedLabel(speed)}")
-                    }
-                }
-            }
-
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 12.dp)
-            ) {
-                Text(
-                    text = "Siguiente en $folderName",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                LazyRow(
-                    contentPadding = PaddingValues(end = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    itemsIndexed(playlist, key = { _, item -> item.id }) { index, item ->
-                        val isCurrent = index == currentIndex
-                        Card(
-                            modifier = Modifier
-                                .width(155.dp)
-                                .clickable {
-                                    exoPlayer.seekToDefaultPosition(index)
-                                    exoPlayer.play()
-                                },
-                            colors = CardDefaults.cardColors(
-                                containerColor = if (isCurrent) {
-                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
-                                } else {
-                                    MaterialTheme.colorScheme.surfaceVariant
-                                }
-                            ),
-                            border = if (isCurrent) {
-                                BorderStroke(1.dp, MaterialTheme.colorScheme.primary)
-                            } else null,
-                            shape = RoundedCornerShape(12.dp)
-                        ) {
-                            Column(modifier = Modifier.padding(10.dp)) {
-                                Text(
-                                    text = item.name,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(
-                                    text = formatAudioTime(item.durationMs),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        )
     }
 
     if (showSpeedSheet) {
@@ -468,6 +314,241 @@ fun AudioPlayerScreen(
             },
             onDismiss = { showSpeedSheet = false }
         )
+    }
+}
+
+@Composable
+private fun AudioPlayerBody(
+    folderName: String,
+    playlist: List<MediaItemLocal>,
+    currentIndex: Int,
+    currentItem: MediaItemLocal?,
+    isPlaying: Boolean,
+    activePosMs: Long,
+    durationMs: Long,
+    speed: Float,
+    currentVolume: Int,
+    maxVolume: Int,
+    hasPrevious: Boolean,
+    hasNext: Boolean,
+    onVolumeChange: (Int) -> Unit,
+    onToggleMute: () -> Unit,
+    onSeekChange: (Long) -> Unit,
+    onSeekFinish: () -> Unit,
+    onPrevious: () -> Unit,
+    onReplay10: () -> Unit,
+    onTogglePlay: () -> Unit,
+    onForward10: () -> Unit,
+    onNext: () -> Unit,
+    onOpenSpeed: () -> Unit,
+    onSelectTrack: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp, vertical = 10.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(115.dp)
+                .clip(RoundedCornerShape(24.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = if (isPlaying) Icons.Rounded.GraphicEq else Icons.Rounded.MusicNote,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(58.dp)
+            )
+        }
+
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text(
+                text = currentItem?.name ?: "Audio",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = buildString {
+                    append(currentItem?.artist ?: "Artista desconocido")
+                    if (!currentItem?.extension.isNullOrBlank()) {
+                        append(" • ")
+                        append(currentItem?.extension)
+                    }
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        // Barra solo de Volumen (sonido) en medio
+        HorizontalVolumeBar(
+            currentVolume = currentVolume,
+            maxVolume = maxVolume,
+            onVolumeChange = onVolumeChange,
+            onToggleMute = onToggleMute
+        )
+
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Slider(
+                value = activePosMs.toFloat(),
+                onValueChange = { onSeekChange(it.toLong()) },
+                onValueChangeFinished = onSeekFinish,
+                valueRange = 0f..durationMs.coerceAtLeast(1L).toFloat()
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = formatAudioTime(activePosMs),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = formatAudioTime(durationMs),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onPrevious, enabled = hasPrevious) {
+                    Icon(
+                        imageVector = Icons.Rounded.SkipPrevious,
+                        contentDescription = "Anterior",
+                        modifier = Modifier.size(32.dp)
+                    )
+                }
+                IconButton(onClick = onReplay10) {
+                    Icon(
+                        imageVector = Icons.Rounded.Replay10,
+                        contentDescription = "-10s",
+                        modifier = Modifier.size(28.dp)
+                    )
+                }
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier
+                        .size(64.dp)
+                        .clickable(onClick = onTogglePlay)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = "Play/Pausa",
+                            tint = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.size(36.dp)
+                        )
+                    }
+                }
+                IconButton(onClick = onForward10) {
+                    Icon(
+                        imageVector = Icons.Rounded.Forward10,
+                        contentDescription = "+10s",
+                        modifier = Modifier.size(28.dp)
+                    )
+                }
+                IconButton(onClick = onNext, enabled = hasNext) {
+                    Icon(
+                        imageVector = Icons.Rounded.SkipNext,
+                        contentDescription = "Siguiente",
+                        modifier = Modifier.size(32.dp)
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.Center
+            ) {
+                FilledTonalButton(onClick = onOpenSpeed) {
+                    Icon(
+                        imageVector = Icons.Rounded.Speed,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Velocidad: ${formatSpeedLabel(speed)}")
+                }
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 12.dp)
+        ) {
+            Text(
+                text = "Siguiente en $folderName",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            LazyRow(
+                contentPadding = PaddingValues(end = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                itemsIndexed(playlist, key = { _, item -> item.id }) { index, item ->
+                    val isCurrent = index == currentIndex
+                    Card(
+                        modifier = Modifier
+                            .width(155.dp)
+                            .clickable { onSelectTrack(index) },
+                        colors = CardDefaults.cardColors(
+                            containerColor = if (isCurrent) {
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant
+                            }
+                        ),
+                        border = if (isCurrent) {
+                            BorderStroke(1.dp, MaterialTheme.colorScheme.primary)
+                        } else null,
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp)) {
+                            Text(
+                                text = item.name,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = formatAudioTime(item.durationMs),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
