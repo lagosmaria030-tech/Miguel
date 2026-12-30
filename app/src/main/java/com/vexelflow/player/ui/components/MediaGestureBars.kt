@@ -1,5 +1,8 @@
 package com.vexelflow.player.ui.components
 
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -27,6 +30,7 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -42,7 +46,11 @@ fun VerticalGestureBar(
     percent: Int,
     modifier: Modifier = Modifier
 ) {
-    val safeProgress = progress.coerceIn(0f, 1f)
+    val smoothProgress by animateFloatAsState(
+        targetValue = progress.coerceIn(0f, 1f),
+        animationSpec = tween(durationMillis = 75, easing = FastOutSlowInEasing),
+        label = "gestureBarFill"
+    )
     val accent = if (isVolume) {
         MaterialTheme.colorScheme.secondary
     } else {
@@ -58,8 +66,9 @@ fun VerticalGestureBar(
     Surface(
         modifier = modifier.width(74.dp),
         shape = RoundedCornerShape(22.dp),
-        color = Color.Black.copy(alpha = 0.82f),
-        border = BorderStroke(1.dp, accent.copy(alpha = 0.75f))
+        color = Color.Black.copy(alpha = 0.84f),
+        contentColor = Color.White,
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.78f))
     ) {
         Column(
             modifier = Modifier.padding(vertical = 14.dp, horizontal = 10.dp),
@@ -75,16 +84,16 @@ fun VerticalGestureBar(
             Box(
                 modifier = Modifier
                     .width(14.dp)
-                    .height(130.dp)
+                    .height(132.dp)
                     .clip(RoundedCornerShape(10.dp))
                     .background(Color.White.copy(alpha = 0.22f)),
                 contentAlignment = Alignment.BottomCenter
             ) {
-                if (safeProgress > 0f) {
+                if (smoothProgress > 0.005f) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .fillMaxHeight(safeProgress)
+                            .fillMaxHeight(smoothProgress)
                             .clip(RoundedCornerShape(10.dp))
                             .background(accent)
                     )
@@ -118,6 +127,11 @@ fun HorizontalVolumeBar(
 ) {
     val safeMax = maxVolume.coerceAtLeast(1)
     val safeCurrent = currentVolume.coerceIn(0, safeMax)
+    val smoothVal by animateFloatAsState(
+        targetValue = safeCurrent.toFloat(),
+        animationSpec = tween(durationMillis = 75, easing = FastOutSlowInEasing),
+        label = "horizontalVolFill"
+    )
     val percent = ((safeCurrent.toFloat() / safeMax.toFloat()) * 100f).toInt()
     val accent = MaterialTheme.colorScheme.secondary
     val icon = when {
@@ -130,24 +144,19 @@ fun HorizontalVolumeBar(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surfaceVariant,
+        contentColor = Color.White,
         border = BorderStroke(1.dp, accent.copy(alpha = 0.28f))
     ) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 4.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             IconButton(onClick = onToggleMute) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = "Silenciar o activar sonido",
-                    tint = accent
-                )
+                Icon(icon, "Silenciar o activar sonido", tint = accent)
             }
             Slider(
-                value = safeCurrent.toFloat(),
+                value = smoothVal,
                 onValueChange = { onVolumeChange(it.toInt().coerceIn(0, safeMax)) },
                 valueRange = 0f..safeMax.toFloat(),
                 modifier = Modifier.weight(1f),
@@ -159,9 +168,7 @@ fun HorizontalVolumeBar(
             )
             Text(
                 text = "$percent%",
-                modifier = Modifier
-                    .width(46.dp)
-                    .padding(end = 6.dp),
+                modifier = Modifier.width(46.dp).padding(end = 6.dp),
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.Bold,
                 color = accent

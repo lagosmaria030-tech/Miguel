@@ -51,6 +51,7 @@ import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarBorder
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VideoFile
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -86,7 +87,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -97,15 +97,17 @@ import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
-import androidx.media3.ui.PlayerView
 import com.vexelflow.player.data.db.FavoriteEntity
 import com.vexelflow.player.data.db.PlaybackPositionEntity
 import com.vexelflow.player.data.db.PlaybackTelemetryTracker
 import com.vexelflow.player.data.db.VexelDatabase
 import com.vexelflow.player.data.rememberMediaThumbnail
+import com.vexelflow.player.model.CcFolderStore
+import com.vexelflow.player.model.CcPresets
 import com.vexelflow.player.model.MediaItemLocal
 import com.vexelflow.player.model.MediaType
 import com.vexelflow.player.service.PlaybackBridge
+import com.vexelflow.player.ui.components.CcStudioSheet
 import com.vexelflow.player.ui.components.SpeedSelectorSheet
 import com.vexelflow.player.ui.components.VerticalGestureBar
 import com.vexelflow.player.ui.components.formatSpeedLabel
@@ -142,6 +144,11 @@ fun VideoPlayerScreen(
     var seekPosMs by remember { mutableLongStateOf(0L) }
     var speed by remember { mutableFloatStateOf(1.00f) }
 
+    val initialFolderCc = remember(folderName) { CcFolderStore.loadForFolder(context, folderName) }
+    var ccParams by remember { mutableStateOf(initialFolderCc ?: CcPresets.Original) }
+    var hasSavedFolderCc by remember { mutableStateOf(initialFolderCc != null) }
+    var showCcSheet by remember { mutableStateOf(false) }
+
     var showControls by remember { mutableStateOf(true) }
     var showSpeedSheet by remember { mutableStateOf(false) }
     var showCarousel by remember { mutableStateOf(false) }
@@ -174,20 +181,14 @@ fun VideoPlayerScreen(
         val key = item.favoriteKey(MediaType.VIDEO)
         val safeDur = if (durMs > 0L) durMs else item.durationMs
         persistScope.launch {
-            if (safeDur > 0L && (posMs >= safeDur - 5000L || posMs >= (safeDur * 0.95).toLong())) {
-                dao.clearPlaybackPosition(key)
-            } else if (posMs >= 5000L) {
-                dao.upsertPlaybackPosition(PlaybackPositionEntity(key, item.id, MediaType.VIDEO.name, posMs, safeDur, System.currentTimeMillis()))
-            }
+            if (safeDur > 0L && (posMs >= safeDur - 5000L || posMs >= (safeDur * 0.95).toLong())) dao.clearPlaybackPosition(key)
+            else if (posMs >= 5000L) dao.upsertPlaybackPosition(PlaybackPositionEntity(key, item.id, MediaType.VIDEO.name, posMs, safeDur, System.currentTimeMillis()))
         }
     }
 
     val exoPlayer = remember {
         ExoPlayer.Builder(context).build().apply {
-            setAudioAttributes(
-                AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(),
-                true
-            )
+            setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), true)
             setHandleAudioBecomingNoisy(true)
             setMediaItems(playlist.map { MediaItem.fromUri(it.uri) }, initialIndex, 0L)
             prepare()
@@ -197,8 +198,7 @@ fun VideoPlayerScreen(
 
     val telemetry = remember {
         PlaybackTelemetryTracker(context, MediaType.VIDEO, folderName) {
-            val p = exoPlayer.currentPosition
-            if (p > 0L) p else currentPosMs
+            val p = exoPlayer.currentPosition; if (p > 0L) p else currentPosMs
         }
     }
 
@@ -207,11 +207,9 @@ fun VideoPlayerScreen(
         val saved = withContext(Dispatchers.IO) { dao.getPlaybackPosition(item.favoriteKey(MediaType.VIDEO)) }
         if (saved != null && saved.positionMs >= 5000L && (saved.durationMs <= 0L || saved.positionMs < saved.durationMs - 5000L)) {
             if (exoPlayer.currentPosition < 3000L) {
-                exoPlayer.seekTo(saved.positionMs)
-                currentPosMs = saved.positionMs
+                exoPlayer.seekTo(saved.positionMs); currentPosMs = saved.positionMs
                 resumeBannerText = "Continuando desde ${formatTime(saved.positionMs)}"
-                delay(4500L)
-                resumeBannerText = null
+                delay(4500L); resumeBannerText = null
             }
         }
     }
@@ -237,8 +235,7 @@ fun VideoPlayerScreen(
             }
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-                val prev = playlist.getOrNull(currentIndex)
-                savePosition(prev, currentPosMs, durationMs)
+                savePosition(playlist.getOrNull(currentIndex), currentPosMs, durationMs)
                 val idx = exoPlayer.currentMediaItemIndex
                 if (idx in playlist.indices) {
                     currentIndex = idx
@@ -283,8 +280,8 @@ fun VideoPlayerScreen(
         }
     }
 
-    LaunchedEffect(showControls, isPlaying, showCarousel, showSpeedSheet) {
-        if (showControls && isPlaying && !showCarousel && !showSpeedSheet) {
+    LaunchedEffect(showControls, isPlaying, showCarousel, showSpeedSheet, showCcSheet) {
+        if (showControls && isPlaying && !showCarousel && !showSpeedSheet && !showCcSheet) {
             delay(3500L)
             showControls = false
         }
@@ -329,8 +326,7 @@ fun VideoPlayerScreen(
                         when (dragMode) {
                             1 -> {
                                 isDraggingGesture = true
-                                val delta = -dragAmount / (h * 0.65f)
-                                currentBrightness = (currentBrightness + delta).coerceIn(0.02f, 1.0f)
+                                currentBrightness = (currentBrightness - dragAmount / (h * 0.65f)).coerceIn(0.02f, 1.0f)
                                 activity?.window?.let { win ->
                                     val lp = win.attributes; lp.screenBrightness = currentBrightness; win.attributes = lp
                                 }
@@ -341,8 +337,7 @@ fun VideoPlayerScreen(
                             }
                             2 -> {
                                 isDraggingGesture = true
-                                val deltaVol = (-dragAmount / (h * 0.55f)) * maxVolume
-                                volumeFloat = (volumeFloat + deltaVol).coerceIn(0f, maxVolume.toFloat())
+                                volumeFloat = (volumeFloat + (-dragAmount / (h * 0.55f)) * maxVolume).coerceIn(0f, maxVolume.toFloat())
                                 val targetVol = volumeFloat.roundToInt().coerceIn(0, maxVolume)
                                 if (targetVol != audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)) {
                                     audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, 0)
@@ -365,15 +360,14 @@ fun VideoPlayerScreen(
                 if (showCarousel) showCarousel = false else showControls = !showControls
             }
     ) {
-        AndroidView(
-            modifier = Modifier.fillMaxSize(),
-            factory = { ctx ->
-                PlayerView(ctx).apply {
-                    player = exoPlayer; useController = false; keepScreenOn = true; this.resizeMode = resizeMode
-                }
-            },
-            update = { it.resizeMode = resizeMode }
+        CcVideoSurface(
+            exoPlayer = exoPlayer,
+            ccParams = ccParams,
+            resizeMode = resizeMode,
+            modifier = Modifier.fillMaxSize()
         )
+
+        val isCcActive = ccParams.presetName != "Original" || ccParams.splitEnabled
 
         VideoControlsOverlay(
             visible = showControls,
@@ -381,6 +375,7 @@ fun VideoPlayerScreen(
             subtitle = "$folderName • ${currentIndex + 1}/${playlist.size}",
             isPlaying = isPlaying,
             isFavorite = isCurrentFavorite,
+            isCcActive = isCcActive,
             hasPrevious = exoPlayer.hasPreviousMediaItem(),
             hasNext = exoPlayer.hasNextMediaItem(),
             activePosMs = if (isSeeking) seekPosMs else currentPosMs,
@@ -415,6 +410,7 @@ fun VideoPlayerScreen(
             onSeekChange = { isSeeking = true; seekPosMs = it },
             onSeekFinish = { exoPlayer.seekTo(seekPosMs); isSeeking = false },
             onToggleCarousel = { showCarousel = !showCarousel },
+            onOpenCc = { showCcSheet = true },
             onOpenSpeed = { showSpeedSheet = true }
         )
 
@@ -426,7 +422,8 @@ fun VideoPlayerScreen(
             Surface(
                 modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 64.dp),
                 shape = RoundedCornerShape(24.dp),
-                color = Color.Black.copy(alpha = 0.82f),
+                color = Color.Black.copy(alpha = 0.84f),
+                contentColor = Color.White,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f))
             ) {
                 Row(Modifier.padding(start = 14.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -453,6 +450,18 @@ fun VideoPlayerScreen(
     if (showSpeedSheet) {
         SpeedSelectorSheet(speed, { speed = it; exoPlayer.playbackParameters = PlaybackParameters(it) }) { showSpeedSheet = false }
     }
+
+    if (showCcSheet) {
+        CcStudioSheet(
+            params = ccParams,
+            folderName = folderName,
+            hasSavedFolderProfile = hasSavedFolderCc,
+            onParamsChange = { ccParams = it },
+            onSaveForFolder = { CcFolderStore.saveForFolder(context, folderName, ccParams); hasSavedFolderCc = true; showCcSheet = false },
+            onClearFolder = { CcFolderStore.clearFolder(context, folderName); hasSavedFolderCc = false; ccParams = CcPresets.Original },
+            onDismiss = { showCcSheet = false }
+        )
+    }
 }
 
 @Composable
@@ -462,6 +471,7 @@ private fun VideoControlsOverlay(
     subtitle: String,
     isPlaying: Boolean,
     isFavorite: Boolean,
+    isCcActive: Boolean,
     hasPrevious: Boolean,
     hasNext: Boolean,
     activePosMs: Long,
@@ -480,6 +490,7 @@ private fun VideoControlsOverlay(
     onSeekChange: (Long) -> Unit,
     onSeekFinish: () -> Unit,
     onToggleCarousel: () -> Unit,
+    onOpenCc: () -> Unit,
     onOpenSpeed: () -> Unit
 ) {
     AnimatedVisibility(
@@ -557,7 +568,7 @@ private fun VideoControlsOverlay(
                     .fillMaxWidth()
                     .align(Alignment.BottomCenter)
                     .navigationBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 10.dp)
+                    .padding(horizontal = 14.dp, vertical = 10.dp)
             ) {
                 Slider(
                     value = activePosMs.toFloat(),
@@ -575,34 +586,40 @@ private fun VideoControlsOverlay(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("${formatTime(activePosMs)} / ${formatTime(durationMs)}", color = Color.White, style = MaterialTheme.typography.labelMedium)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("${formatTime(activePosMs)} / ${formatTime(durationMs)}", color = Color.White, style = MaterialTheme.typography.labelSmall)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Surface(
-                            shape = RoundedCornerShape(20.dp),
+                            shape = RoundedCornerShape(18.dp),
                             color = Color.White.copy(alpha = 0.16f),
+                            contentColor = Color.White,
                             modifier = Modifier.clickable(onClick = onToggleCarousel)
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Icon(Icons.Rounded.FolderOpen, null, tint = Color.White, modifier = Modifier.size(16.dp))
-                                Text("Carpeta ($playlistSize)", color = Color.White, style = MaterialTheme.typography.labelMedium)
+                            Row(Modifier.padding(horizontal = 9.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Icon(Icons.Rounded.FolderOpen, null, tint = Color.White, modifier = Modifier.size(15.dp))
+                                Text("$playlistSize", color = Color.White, style = MaterialTheme.typography.labelMedium)
                             }
                         }
                         Surface(
-                            shape = RoundedCornerShape(20.dp),
+                            shape = RoundedCornerShape(18.dp),
+                            color = if (isCcActive) MaterialTheme.colorScheme.secondary.copy(alpha = 0.28f) else Color.White.copy(alpha = 0.16f),
+                            contentColor = Color.White,
+                            border = if (isCcActive) BorderStroke(1.dp, MaterialTheme.colorScheme.secondary) else null,
+                            modifier = Modifier.clickable(onClick = onOpenCc)
+                        ) {
+                            Row(Modifier.padding(horizontal = 9.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Icon(Icons.Rounded.Tune, null, tint = if (isCcActive) MaterialTheme.colorScheme.secondary else Color.White, modifier = Modifier.size(15.dp))
+                                Text("CC", color = if (isCcActive) MaterialTheme.colorScheme.secondary else Color.White, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
                             color = MaterialTheme.colorScheme.primary.copy(alpha = 0.25f),
+                            contentColor = MaterialTheme.colorScheme.primary,
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
                             modifier = Modifier.clickable(onClick = onOpenSpeed)
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Icon(Icons.Rounded.Speed, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
+                            Row(Modifier.padding(horizontal = 9.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Icon(Icons.Rounded.Speed, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(15.dp))
                                 Text(formatSpeedLabel(speed), color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                             }
                         }
@@ -631,7 +648,8 @@ private fun FolderCarouselOverlay(
     ) {
         Surface(
             modifier = Modifier.fillMaxWidth(),
-            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+            color = Color(0xF50D0F12),
+            contentColor = Color.White,
             shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
         ) {
             Column(Modifier.navigationBarsPadding().padding(vertical = 12.dp)) {
@@ -640,8 +658,18 @@ private fun FolderCarouselOverlay(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("En esta carpeta: $folderName", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                    IconButton(onClick = onDismiss) { Icon(Icons.Rounded.Close, "Cerrar carrusel") }
+                    Text(
+                        text = "En esta carpeta: $folderName",
+                        color = Color.White,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Rounded.Close, "Cerrar carrusel", tint = Color.White)
+                    }
                 }
                 LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     itemsIndexed(playlist, key = { _, item -> item.id }) { index, item ->
@@ -650,42 +678,21 @@ private fun FolderCarouselOverlay(
                         Card(
                             modifier = Modifier.width(172.dp).clickable { onSelectIndex(index) },
                             colors = CardDefaults.cardColors(
-                                containerColor = if (isCurrent) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant
+                                containerColor = if (isCurrent) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else Color(0xFF171A21),
+                                contentColor = Color.White
                             ),
                             border = if (isCurrent) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null,
                             shape = RoundedCornerShape(12.dp)
                         ) {
                             Column {
-                                Box(
-                                    modifier = Modifier.fillMaxWidth().height(94.dp).background(Color.Black),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    if (thumb != null) {
-                                        Image(thumb, item.name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                                    } else {
-                                        Icon(Icons.Rounded.VideoFile, null, tint = MaterialTheme.colorScheme.secondary, modifier = Modifier.size(30.dp))
-                                    }
-                                    Surface(
-                                        color = Color.Black.copy(alpha = 0.78f),
-                                        shape = RoundedCornerShape(4.dp),
-                                        modifier = Modifier.align(Alignment.BottomEnd).padding(5.dp)
-                                    ) {
-                                        Text(
-                                            text = formatTime(item.durationMs),
-                                            color = Color.White,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                                        )
+                                Box(Modifier.fillMaxWidth().height(94.dp).background(Color.Black), contentAlignment = Alignment.Center) {
+                                    if (thumb != null) Image(thumb, item.name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                                    else Icon(Icons.Rounded.VideoFile, null, tint = MaterialTheme.colorScheme.secondary, modifier = Modifier.size(30.dp))
+                                    Surface(color = Color.Black.copy(alpha = 0.78f), shape = RoundedCornerShape(4.dp), modifier = Modifier.align(Alignment.BottomEnd).padding(5.dp)) {
+                                        Text(formatTime(item.durationMs), color = Color.White, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp))
                                     }
                                 }
-                                Text(
-                                    text = item.name,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                                Text(item.name, color = Color.White, modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp), style = MaterialTheme.typography.bodySmall, fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
@@ -697,15 +704,10 @@ private fun FolderCarouselOverlay(
 
 private fun formatTime(ms: Long): String {
     val total = (ms / 1000L).coerceAtLeast(0L)
-    val h = total / 3600
-    val m = (total % 3600) / 60
-    val s = total % 60
-    return if (h > 0) String.format(Locale.US, "%d:%02d:%02d", h, m, s)
-    else String.format(Locale.US, "%02d:%02d", m, s)
+    val h = total / 3600; val m = (total % 3600) / 60; val s = total % 60
+    return if (h > 0) String.format(Locale.US, "%d:%02d:%02d", h, m, s) else String.format(Locale.US, "%02d:%02d", m, s)
 }
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {
-    is Activity -> this
-    is ContextWrapper -> baseContext.findActivity()
-    else -> null
+    is Activity -> this; is ContextWrapper -> baseContext.findActivity(); else -> null
 }

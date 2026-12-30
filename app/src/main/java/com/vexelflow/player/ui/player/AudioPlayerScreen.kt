@@ -9,6 +9,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,10 +24,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Forward10
@@ -43,7 +42,6 @@ import androidx.compose.material.icons.rounded.StarBorder
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -69,11 +67,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.media3.common.MediaItem
@@ -89,7 +90,6 @@ import com.vexelflow.player.model.MediaItemLocal
 import com.vexelflow.player.model.MediaType
 import com.vexelflow.player.service.PlaybackBridge
 import com.vexelflow.player.service.VexelAudioService
-import com.vexelflow.player.ui.components.HorizontalVolumeBar
 import com.vexelflow.player.ui.components.SpeedSelectorSheet
 import com.vexelflow.player.ui.components.VerticalGestureBar
 import com.vexelflow.player.ui.components.formatSpeedLabel
@@ -114,7 +114,6 @@ fun AudioPlayerScreen(
     val maxVolume = remember { audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1) }
 
     var currentVolume by remember { mutableIntStateOf(audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)) }
-    var lastNonZeroVolume by remember { mutableIntStateOf(currentVolume.takeIf { it > 0 } ?: (maxVolume / 2).coerceAtLeast(1)) }
     var currentIndex by remember { mutableIntStateOf(initialIndex) }
     var isPlaying by remember { mutableStateOf(true) }
     var currentPosMs by remember { mutableLongStateOf(0L) }
@@ -123,8 +122,11 @@ fun AudioPlayerScreen(
     var seekPosMs by remember { mutableLongStateOf(0L) }
     var speed by remember { mutableFloatStateOf(1.00f) }
     var showSpeedSheet by remember { mutableStateOf(false) }
-    var showVolHud by remember { mutableStateOf(false) }
-    var volHudTick by remember { mutableIntStateOf(0) }
+
+    var containerSize by remember { mutableStateOf(IntSize.Zero) }
+    var showVolBar by remember { mutableStateOf(false) }
+    var isDraggingVol by remember { mutableStateOf(false) }
+    var volTick by remember { mutableIntStateOf(0) }
 
     val currentItem = playlist.getOrNull(currentIndex)
     val favKeysFlow = remember { dao.observeFavoriteKeysByType(MediaType.AUDIO.name) }
@@ -158,34 +160,20 @@ fun AudioPlayerScreen(
                 durationMs = ctrl.duration.coerceAtLeast(0L)
                 speed = ctrl.playbackParameters.speed
             } else {
-                val mediaItems = playlist.map { item ->
+                val items = playlist.map { item ->
                     val extras = Bundle().apply {
                         putString("folderName", folderName)
                         putLong("durationMs", item.durationMs)
                         putLong("mediaId", item.id)
                     }
-                    MediaItem.Builder()
-                        .setMediaId(item.id.toString())
-                        .setUri(item.uri)
-                        .setMediaMetadata(
-                            MediaMetadata.Builder()
-                                .setTitle(item.name)
-                                .setArtist(item.artist ?: "Artista desconocido")
-                                .setExtras(extras)
-                                .build()
-                        )
+                    MediaItem.Builder().setMediaId(item.id.toString()).setUri(item.uri)
+                        .setMediaMetadata(MediaMetadata.Builder().setTitle(item.name).setArtist(item.artist ?: "Artista desconocido").setExtras(extras).build())
                         .build()
                 }
-                ctrl.setMediaItems(mediaItems, initialIndex, 0L)
-                ctrl.prepare()
-                ctrl.play()
+                ctrl.setMediaItems(items, initialIndex, 0L); ctrl.prepare(); ctrl.play()
             }
         }, ContextCompat.getMainExecutor(context))
-
-        onDispose {
-            controller?.removeListener(listener)
-            MediaController.releaseFuture(controllerFuture)
-        }
+        onDispose { controller?.removeListener(listener); MediaController.releaseFuture(controllerFuture) }
     }
 
     LaunchedEffect(controller) {
@@ -197,20 +185,17 @@ fun AudioPlayerScreen(
             }
             isPlaying = ctrl.isPlaying
             val sysVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
-            if (sysVol != currentVolume) {
-                currentVolume = sysVol
-                if (sysVol > 0) lastNonZeroVolume = sysVol
-                showVolHud = true
-                volHudTick++
+            if (sysVol != currentVolume && !isDraggingVol) {
+                currentVolume = sysVol; showVolBar = true; volTick++
             }
             delay(250L)
         }
     }
 
-    LaunchedEffect(volHudTick) {
-        if (volHudTick > 0) {
+    LaunchedEffect(isDraggingVol, volTick) {
+        if (!isDraggingVol && showVolBar) {
             delay(200L)
-            showVolHud = false
+            showVolBar = false
         }
     }
 
@@ -254,20 +239,35 @@ fun AudioPlayerScreen(
             )
         }
     ) { innerPadding ->
-        Box(Modifier.fillMaxSize().padding(innerPadding)) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .onSizeChanged { containerSize = it }
+                .pointerInput(containerSize) {
+                    var volFloat = 0f
+                    detectVerticalDragGestures(
+                        onDragStart = { volFloat = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() },
+                        onDragEnd = { isDraggingVol = false; volTick++ },
+                        onDragCancel = { isDraggingVol = false; volTick++ },
+                        onVerticalDrag = { _, dragAmount ->
+                            isDraggingVol = true
+                            val h = containerSize.height.toFloat().coerceAtLeast(300f)
+                            volFloat = (volFloat + (-dragAmount / (h * 0.55f)) * maxVolume).coerceIn(0f, maxVolume.toFloat())
+                            val targetVol = volFloat.roundToInt().coerceIn(0, maxVolume)
+                            if (targetVol != audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)) {
+                                audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, 0)
+                            }
+                            currentVolume = targetVol
+                            showVolBar = true
+                        }
+                    )
+                }
+        ) {
             AudioPlayerBody(
                 folderName = folderName, playlist = playlist, currentIndex = currentIndex, currentItem = currentItem,
                 isPlaying = isPlaying, activePosMs = if (isSeeking) seekPosMs else currentPosMs, durationMs = durationMs,
-                speed = speed, currentVolume = currentVolume, maxVolume = maxVolume,
                 hasPrevious = controller?.hasPreviousMediaItem() == true, hasNext = controller?.hasNextMediaItem() == true,
-                onVolumeChange = { v ->
-                    val c = v.coerceIn(0, maxVolume); currentVolume = c; if (c > 0) lastNonZeroVolume = c
-                    audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, c, 0)
-                },
-                onToggleMute = {
-                    val t = if (currentVolume > 0) 0 else lastNonZeroVolume; currentVolume = t
-                    audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, t, 0)
-                },
                 onSeekChange = { isSeeking = true; seekPosMs = it },
                 onSeekFinish = { controller?.seekTo(seekPosMs); isSeeking = false },
                 onPrevious = { controller?.seekToPreviousMediaItem() },
@@ -275,10 +275,9 @@ fun AudioPlayerScreen(
                 onTogglePlay = { controller?.let { if (it.isPlaying) it.pause() else it.play() } },
                 onForward10 = { controller?.let { it.seekTo((it.currentPosition + 10_000L).coerceAtMost(it.duration.coerceAtLeast(0L))) } },
                 onNext = { controller?.seekToNextMediaItem() },
-                onOpenSpeed = { showSpeedSheet = true },
                 onSelectTrack = { idx -> controller?.let { it.seekToDefaultPosition(idx); it.play() } }
             )
-            if (showVolHud) {
+            if (showVolBar) {
                 val frac = currentVolume.toFloat() / maxVolume.toFloat()
                 VerticalGestureBar(true, frac, (frac * 100f).roundToInt(), Modifier.align(Alignment.Center))
             }
@@ -299,13 +298,8 @@ private fun AudioPlayerBody(
     isPlaying: Boolean,
     activePosMs: Long,
     durationMs: Long,
-    speed: Float,
-    currentVolume: Int,
-    maxVolume: Int,
     hasPrevious: Boolean,
     hasNext: Boolean,
-    onVolumeChange: (Int) -> Unit,
-    onToggleMute: () -> Unit,
     onSeekChange: (Long) -> Unit,
     onSeekFinish: () -> Unit,
     onPrevious: () -> Unit,
@@ -313,7 +307,6 @@ private fun AudioPlayerBody(
     onTogglePlay: () -> Unit,
     onForward10: () -> Unit,
     onNext: () -> Unit,
-    onOpenSpeed: () -> Unit,
     onSelectTrack: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -322,31 +315,27 @@ private fun AudioPlayerBody(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp, vertical = 10.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        verticalArrangement = Arrangement.SpaceBetween
     ) {
+        Spacer(Modifier.height(2.dp))
+
         Box(
             modifier = Modifier
-                .size(135.dp)
+                .size(145.dp)
                 .clip(RoundedCornerShape(24.dp))
                 .background(MaterialTheme.colorScheme.surfaceVariant),
             contentAlignment = Alignment.Center
         ) {
             if (coverArt != null) {
-                Image(
-                    bitmap = coverArt,
-                    contentDescription = currentItem?.name,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
+                Image(coverArt, currentItem?.name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
             } else {
                 Icon(
                     imageVector = if (isPlaying) Icons.Rounded.GraphicEq else Icons.Rounded.MusicNote,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(62.dp)
+                    modifier = Modifier.size(66.dp)
                 )
             }
         }
@@ -374,14 +363,13 @@ private fun AudioPlayerBody(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "Desliza arriba/abajo para volumen",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
+            )
         }
-
-        HorizontalVolumeBar(
-            currentVolume = currentVolume,
-            maxVolume = maxVolume,
-            onVolumeChange = onVolumeChange,
-            onToggleMute = onToggleMute
-        )
 
         Column(Modifier.fillMaxWidth()) {
             Slider(
@@ -394,9 +382,7 @@ private fun AudioPlayerBody(
                 Text(formatAudioTime(activePosMs), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text(formatAudioTime(durationMs), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-
-            Spacer(Modifier.height(10.dp))
-
+            Spacer(Modifier.height(8.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceEvenly,
@@ -429,27 +415,17 @@ private fun AudioPlayerBody(
                     Icon(Icons.Rounded.SkipNext, "Siguiente", modifier = Modifier.size(32.dp))
                 }
             }
-
-            Spacer(Modifier.height(10.dp))
-
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
-                FilledTonalButton(onClick = onOpenSpeed) {
-                    Icon(Icons.Rounded.Speed, null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("Velocidad: ${formatSpeedLabel(speed)}")
-                }
-            }
         }
 
-        Column(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
+        Column(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
             Text("Siguiente en $folderName", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(6.dp))
             LazyRow(contentPadding = PaddingValues(end = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 itemsIndexed(playlist, key = { _, item -> item.id }) { index, item ->
                     val isCurrent = index == currentIndex
                     val itemArt = rememberMediaThumbnail(item.uri, MediaType.AUDIO, item.id)
                     Card(
-                        modifier = Modifier.width(170.dp).clickable { onSelectTrack(index) },
+                        modifier = Modifier.width(166.dp).clickable { onSelectTrack(index) },
                         colors = CardDefaults.cardColors(
                             containerColor = if (isCurrent) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant
                         ),
@@ -458,14 +434,11 @@ private fun AudioPlayerBody(
                     ) {
                         Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
                             Box(
-                                modifier = Modifier.size(38.dp).clip(RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.background),
+                                modifier = Modifier.size(36.dp).clip(RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.background),
                                 contentAlignment = Alignment.Center
                             ) {
-                                if (itemArt != null) {
-                                    Image(itemArt, item.name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                                } else {
-                                    Icon(Icons.Rounded.MusicNote, null, tint = MaterialTheme.colorScheme.secondary, modifier = Modifier.size(20.dp))
-                                }
+                                if (itemArt != null) Image(itemArt, item.name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                                else Icon(Icons.Rounded.MusicNote, null, tint = MaterialTheme.colorScheme.secondary, modifier = Modifier.size(18.dp))
                             }
                             Spacer(Modifier.width(8.dp))
                             Column(Modifier.weight(1f)) {
@@ -482,9 +455,6 @@ private fun AudioPlayerBody(
 
 private fun formatAudioTime(ms: Long): String {
     val total = (ms / 1000L).coerceAtLeast(0L)
-    val h = total / 3600
-    val m = (total % 3600) / 60
-    val s = total % 60
-    return if (h > 0) String.format(Locale.US, "%d:%02d:%02d", h, m, s)
-    else String.format(Locale.US, "%02d:%02d", m, s)
+    val h = total / 3600; val m = (total % 3600) / 60; val s = total % 60
+    return if (h > 0) String.format(Locale.US, "%d:%02d:%02d", h, m, s) else String.format(Locale.US, "%02d:%02d", m, s)
 }
