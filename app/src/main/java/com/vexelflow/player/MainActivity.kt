@@ -6,6 +6,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import com.vexelflow.player.service.PlaybackBridge
 import com.vexelflow.player.ui.LibraryScreen
 import com.vexelflow.player.ui.theme.VexelFlowTheme
 
@@ -21,5 +22,15 @@ class MainActivity : ComponentActivity() {
                 LibraryScreen()
             }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        PlaybackBridge.isAppInForeground = true
+    }
+
+    override fun onStop() {
+        super.onStop()
+        PlaybackBridge.isAppInForeground = false
     }
 }

@@ -89,4 +89,16 @@ interface PlaybackSessionDao {
 
     @Query("SELECT * FROM favorites ORDER BY addedAtMs DESC")
     fun observeAllFavorites(): Flow<List<FavoriteEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertPlaybackPosition(position: PlaybackPositionEntity)
+
+    @Query("SELECT * FROM playback_positions WHERE mediaKey = :mediaKey LIMIT 1")
+    suspend fun getPlaybackPosition(mediaKey: String): PlaybackPositionEntity?
+
+    @Query("SELECT * FROM playback_positions WHERE mediaType = :mediaType")
+    fun observePositionsByType(mediaType: String): Flow<List<PlaybackPositionEntity>>
+
+    @Query("DELETE FROM playback_positions WHERE mediaKey = :mediaKey")
+    suspend fun clearPlaybackPosition(mediaKey: String)
 }
