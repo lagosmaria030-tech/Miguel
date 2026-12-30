@@ -14,9 +14,7 @@ data class CcParams(
     val contrastOn: Boolean = true,
     val saturationOn: Boolean = true,
     val temperatureOn: Boolean = true,
-    val sharpnessOn: Boolean = true,
-    val splitEnabled: Boolean = false,
-    val splitPos: Float = 0.5f
+    val sharpnessOn: Boolean = true
 ) {
     fun effBrightness(): Float = if (brightnessOn) brightness else 0f
     fun effContrast(): Float = if (contrastOn) contrast else 1.0f
@@ -66,29 +64,33 @@ object CcPresets {
 object CcFolderStore {
     private const val PREFS = "vexel_cc_folder_prefs"
 
-    fun saveForFolder(context: Context, folderName: String, params: CcParams) {
-        val json = JSONObject().apply {
-            put("presetName", params.presetName)
-            put("brightness", params.brightness.toDouble())
-            put("contrast", params.contrast.toDouble())
-            put("saturation", params.saturation.toDouble())
-            put("temperature", params.temperature.toDouble())
-            put("sharpness", params.sharpness.toDouble())
-            put("brightnessOn", params.brightnessOn)
-            put("contrastOn", params.contrastOn)
-            put("saturationOn", params.saturationOn)
-            put("temperatureOn", params.temperatureOn)
-            put("sharpnessOn", params.sharpnessOn)
-        }
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit()
-            .putString(folderName, json.toString())
-            .apply()
+    private fun toJson(params: CcParams): String = JSONObject().apply {
+        put("presetName", params.presetName)
+        put("brightness", params.brightness.toDouble())
+        put("contrast", params.contrast.toDouble())
+        put("saturation", params.saturation.toDouble())
+        put("temperature", params.temperature.toDouble())
+        put("sharpness", params.sharpness.toDouble())
+        put("brightnessOn", params.brightnessOn)
+        put("contrastOn", params.contrastOn)
+        put("saturationOn", params.saturationOn)
+        put("temperatureOn", params.temperatureOn)
+        put("sharpnessOn", params.sharpnessOn)
+    }.toString()
+
+    fun saveForFolders(context: Context, folderKeys: List<String>, params: CcParams) {
+        if (folderKeys.isEmpty()) return
+        val raw = toJson(params)
+        val ed = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+        folderKeys.forEach { ed.putString(it, raw) }
+        ed.apply()
     }
 
-    fun loadForFolder(context: Context, folderName: String): CcParams? {
-        val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getString(folderName, null) ?: return null
+    fun loadForFolder(context: Context, folderKey: String, fallbackName: String? = null): CcParams? {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val raw = prefs.getString(folderKey, null)
+            ?: fallbackName?.let { prefs.getString(it, null) }
+            ?: return null
         return runCatching {
             val j = JSONObject(raw)
             CcParams(
@@ -107,10 +109,13 @@ object CcFolderStore {
         }.getOrNull()
     }
 
-    fun clearFolder(context: Context, folderName: String) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit()
-            .remove(folderName)
-            .apply()
+    fun getConfiguredFolderKeys(context: Context): Set<String> =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).all.keys
+
+    fun clearForFolder(context: Context, folderKey: String, fallbackName: String? = null) {
+        val ed = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+        ed.remove(folderKey)
+        if (!fallbackName.isNullOrBlank()) ed.remove(fallbackName)
+        ed.apply()
     }
 }

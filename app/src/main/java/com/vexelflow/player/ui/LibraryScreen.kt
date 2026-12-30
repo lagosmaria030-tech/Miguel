@@ -218,7 +218,7 @@ fun LibraryScreen() {
     }
 
     if (activePlayerType == MediaType.VIDEO && activeIndex in activePlaylist.indices) {
-        VideoPlayerScreen(activePlaylist, activeIndex, activeFolderTitle) { activePlayerType = null; activeIndex = -1 }
+        VideoPlayerScreen(activePlaylist, activeIndex, activeFolderTitle, folders) { activePlayerType = null; activeIndex = -1 }
         return
     }
     if (activePlayerType == MediaType.AUDIO && activeIndex in activePlaylist.indices) {

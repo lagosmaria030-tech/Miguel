@@ -8,6 +8,7 @@ import android.media.AudioManager
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -16,6 +17,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -28,6 +31,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -39,9 +43,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AspectRatio
+import androidx.compose.material.icons.rounded.BatteryChargingFull
+import androidx.compose.material.icons.rounded.BatteryStd
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Forward10
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Replay10
@@ -58,8 +66,6 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -77,6 +83,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -85,6 +92,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
@@ -104,13 +112,16 @@ import com.vexelflow.player.data.db.VexelDatabase
 import com.vexelflow.player.data.rememberMediaThumbnail
 import com.vexelflow.player.model.CcFolderStore
 import com.vexelflow.player.model.CcPresets
+import com.vexelflow.player.model.MediaFolder
 import com.vexelflow.player.model.MediaItemLocal
 import com.vexelflow.player.model.MediaType
 import com.vexelflow.player.service.PlaybackBridge
 import com.vexelflow.player.ui.components.CcStudioSheet
+import com.vexelflow.player.ui.components.DeviceStatus
 import com.vexelflow.player.ui.components.SpeedSelectorSheet
 import com.vexelflow.player.ui.components.VerticalGestureBar
 import com.vexelflow.player.ui.components.formatSpeedLabel
+import com.vexelflow.player.ui.components.rememberDeviceStatus
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -125,6 +136,7 @@ fun VideoPlayerScreen(
     playlist: List<MediaItemLocal>,
     initialIndex: Int,
     folderName: String,
+    videoFolders: List<MediaFolder> = emptyList(),
     onClose: () -> Unit
 ) {
     val context = LocalContext.current
@@ -135,6 +147,7 @@ fun VideoPlayerScreen(
     val activity = remember(context) { context.findActivity() }
     val audioManager = remember { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
     val maxVolume = remember { audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1) }
+    val deviceStatus = rememberDeviceStatus()
 
     var currentIndex by remember { mutableIntStateOf(initialIndex) }
     var isPlaying by remember { mutableStateOf(true) }
@@ -144,10 +157,17 @@ fun VideoPlayerScreen(
     var seekPosMs by remember { mutableLongStateOf(0L) }
     var speed by remember { mutableFloatStateOf(1.00f) }
 
-    val initialFolderCc = remember(folderName) { CcFolderStore.loadForFolder(context, folderName) }
+    val currentFolderKey = remember(playlist, folderName) { playlist.firstOrNull()?.folderKey ?: folderName }
+    val initialFolderCc = remember(currentFolderKey, folderName) {
+        CcFolderStore.loadForFolder(context, currentFolderKey, folderName)
+    }
     var ccParams by remember { mutableStateOf(initialFolderCc ?: CcPresets.Original) }
     var hasSavedFolderCc by remember { mutableStateOf(initialFolderCc != null) }
     var showCcSheet by remember { mutableStateOf(false) }
+
+    var isLocked by remember { mutableStateOf(false) }
+    var showLockChip by remember { mutableStateOf(false) }
+    var lockChipTick by remember { mutableIntStateOf(0) }
 
     var showControls by remember { mutableStateOf(true) }
     var showSpeedSheet by remember { mutableStateOf(false) }
@@ -238,8 +258,7 @@ fun VideoPlayerScreen(
                 savePosition(playlist.getOrNull(currentIndex), currentPosMs, durationMs)
                 val idx = exoPlayer.currentMediaItemIndex
                 if (idx in playlist.indices) {
-                    currentIndex = idx
-                    currentPosMs = 0L
+                    currentIndex = idx; currentPosMs = 0L
                     telemetry.startOrSwitchTrack(playlist[idx], currentlyPlaying = exoPlayer.isPlaying)
                 }
             }
@@ -280,8 +299,8 @@ fun VideoPlayerScreen(
         }
     }
 
-    LaunchedEffect(showControls, isPlaying, showCarousel, showSpeedSheet, showCcSheet) {
-        if (showControls && isPlaying && !showCarousel && !showSpeedSheet && !showCcSheet) {
+    LaunchedEffect(showControls, isPlaying, showCarousel, showSpeedSheet, showCcSheet, isSeeking) {
+        if (showControls && isPlaying && !showCarousel && !showSpeedSheet && !showCcSheet && !isSeeking) {
             delay(3500L)
             showControls = false
         }
@@ -289,22 +308,32 @@ fun VideoPlayerScreen(
 
     LaunchedEffect(isDraggingGesture, gestureTick) {
         if (!isDraggingGesture && showGestureBar) {
-            delay(200L)
-            showGestureBar = false
+            delay(200L); showGestureBar = false
         }
     }
 
-    BackHandler { if (showCarousel) showCarousel = false else onClose() }
+    LaunchedEffect(lockChipTick, isLocked) {
+        if (isLocked && lockChipTick > 0) {
+            delay(2200L); showLockChip = false
+        }
+    }
+
+    BackHandler {
+        when {
+            isLocked -> { showLockChip = true; lockChipTick++ }
+            showCarousel -> showCarousel = false
+            else -> onClose()
+        }
+    }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
             .onSizeChanged { containerSize = it }
-            .pointerInput(containerSize) {
-                var dragMode = 0
-                var dragAccumY = 0f
-                var volumeFloat = 0f
+            .pointerInput(containerSize, isLocked) {
+                if (isLocked) return@pointerInput
+                var dragMode = 0; var dragAccumY = 0f; var volumeFloat = 0f
                 detectVerticalDragGestures(
                     onDragStart = { startOffset ->
                         dragAccumY = 0f
@@ -315,9 +344,7 @@ fun VideoPlayerScreen(
                             startOffset.x < w * 0.5f -> 1
                             else -> 2
                         }
-                        if (dragMode == 2) {
-                            volumeFloat = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat()
-                        }
+                        if (dragMode == 2) volumeFloat = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat()
                     },
                     onDragEnd = { dragMode = 0; isDraggingGesture = false; gestureTick++ },
                     onDragCancel = { dragMode = 0; isDraggingGesture = false; gestureTick++ },
@@ -327,13 +354,9 @@ fun VideoPlayerScreen(
                             1 -> {
                                 isDraggingGesture = true
                                 currentBrightness = (currentBrightness - dragAmount / (h * 0.65f)).coerceIn(0.02f, 1.0f)
-                                activity?.window?.let { win ->
-                                    val lp = win.attributes; lp.screenBrightness = currentBrightness; win.attributes = lp
-                                }
-                                isVolumeGesture = false
-                                gestureProgress = currentBrightness
-                                gesturePercent = (currentBrightness * 100f).roundToInt().coerceIn(1, 100)
-                                showGestureBar = true
+                                activity?.window?.let { win -> val lp = win.attributes; lp.screenBrightness = currentBrightness; win.attributes = lp }
+                                isVolumeGesture = false; gestureProgress = currentBrightness
+                                gesturePercent = (currentBrightness * 100f).roundToInt().coerceIn(1, 100); showGestureBar = true
                             }
                             2 -> {
                                 isDraggingGesture = true
@@ -342,10 +365,8 @@ fun VideoPlayerScreen(
                                 if (targetVol != audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)) {
                                     audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, 0)
                                 }
-                                isVolumeGesture = true
-                                gestureProgress = targetVol.toFloat() / maxVolume.toFloat()
-                                gesturePercent = (gestureProgress * 100f).roundToInt().coerceIn(0, 100)
-                                showGestureBar = true
+                                isVolumeGesture = true; gestureProgress = targetVol.toFloat() / maxVolume.toFloat()
+                                gesturePercent = (gestureProgress * 100f).roundToInt().coerceIn(0, 100); showGestureBar = true
                             }
                             3 -> {
                                 dragAccumY += dragAmount
@@ -357,32 +378,31 @@ fun VideoPlayerScreen(
                 )
             }
             .clickable(remember { MutableInteractionSource() }, null) {
-                if (showCarousel) showCarousel = false else showControls = !showControls
+                when {
+                    isLocked -> { showLockChip = !showLockChip; if (showLockChip) lockChipTick++ }
+                    showCarousel -> showCarousel = false
+                    else -> showControls = !showControls
+                }
             }
     ) {
-        CcVideoSurface(
-            exoPlayer = exoPlayer,
-            ccParams = ccParams,
-            resizeMode = resizeMode,
-            modifier = Modifier.fillMaxSize()
-        )
-
-        val isCcActive = ccParams.presetName != "Original" || ccParams.splitEnabled
+        CcVideoSurface(exoPlayer, ccParams, resizeMode, Modifier.fillMaxSize())
 
         VideoControlsOverlay(
-            visible = showControls,
+            visible = showControls && !isLocked,
             title = currentItem?.name ?: "Video",
             subtitle = "$folderName • ${currentIndex + 1}/${playlist.size}",
             isPlaying = isPlaying,
             isFavorite = isCurrentFavorite,
-            isCcActive = isCcActive,
+            isCcActive = ccParams.presetName != "Original",
             hasPrevious = exoPlayer.hasPreviousMediaItem(),
             hasNext = exoPlayer.hasNextMediaItem(),
             activePosMs = if (isSeeking) seekPosMs else currentPosMs,
             durationMs = durationMs,
             playlistSize = playlist.size,
             speed = speed,
+            deviceStatus = deviceStatus,
             onClose = onClose,
+            onLock = { isLocked = true; showControls = false; showCarousel = false; showLockChip = true; lockChipTick++ },
             onToggleFavorite = {
                 val item = currentItem ?: return@VideoControlsOverlay
                 val key = item.favoriteKey(MediaType.VIDEO)
@@ -414,7 +434,30 @@ fun VideoPlayerScreen(
             onOpenSpeed = { showSpeedSheet = true }
         )
 
-        if (showGestureBar) {
+        if (isLocked && showLockChip) {
+            Surface(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .statusBarsPadding()
+                    .padding(16.dp)
+                    .pointerInput(Unit) {
+                        detectTapGestures(onDoubleTap = {
+                            isLocked = false; showLockChip = false; showControls = true
+                        })
+                    },
+                shape = RoundedCornerShape(22.dp),
+                color = Color.Black.copy(alpha = 0.86f),
+                contentColor = Color.White,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary)
+            ) {
+                Row(Modifier.padding(horizontal = 14.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Rounded.Lock, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                    Text("Toca 2 veces aquí para desbloquear", color = Color.White, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+
+        if (showGestureBar && !isLocked) {
             VerticalGestureBar(isVolumeGesture, gestureProgress, gesturePercent, Modifier.align(Alignment.Center))
         }
 
@@ -437,7 +480,7 @@ fun VideoPlayerScreen(
         }
 
         FolderCarouselOverlay(
-            visible = showCarousel,
+            visible = showCarousel && !isLocked,
             folderName = folderName,
             playlist = playlist,
             currentIndex = currentIndex,
@@ -454,11 +497,20 @@ fun VideoPlayerScreen(
     if (showCcSheet) {
         CcStudioSheet(
             params = ccParams,
-            folderName = folderName,
+            currentFolderKey = currentFolderKey,
+            currentFolderName = folderName,
+            videoFolders = videoFolders,
             hasSavedFolderProfile = hasSavedFolderCc,
             onParamsChange = { ccParams = it },
-            onSaveForFolder = { CcFolderStore.saveForFolder(context, folderName, ccParams); hasSavedFolderCc = true; showCcSheet = false },
-            onClearFolder = { CcFolderStore.clearFolder(context, folderName); hasSavedFolderCc = false; ccParams = CcPresets.Original },
+            onApplyToFolders = { keys ->
+                CcFolderStore.saveForFolders(context, keys, ccParams)
+                if (currentFolderKey in keys) hasSavedFolderCc = true
+                showCcSheet = false
+            },
+            onClearCurrentFolder = {
+                CcFolderStore.clearForFolder(context, currentFolderKey, folderName)
+                hasSavedFolderCc = false; ccParams = CcPresets.Original
+            },
             onDismiss = { showCcSheet = false }
         )
     }
@@ -478,7 +530,9 @@ private fun VideoControlsOverlay(
     durationMs: Long,
     playlistSize: Int,
     speed: Float,
+    deviceStatus: DeviceStatus,
     onClose: () -> Unit,
+    onLock: () -> Unit,
     onToggleFavorite: () -> Unit,
     onToggleResize: () -> Unit,
     onToggleRotate: () -> Unit,
@@ -493,108 +547,89 @@ private fun VideoControlsOverlay(
     onOpenCc: () -> Unit,
     onOpenSpeed: () -> Unit
 ) {
+    val remainingMs = (durationMs - activePosMs).coerceAtLeast(0L)
     AnimatedVisibility(
         visible = visible,
-        enter = fadeIn(),
-        exit = fadeOut(),
+        enter = fadeIn(tween(300)),
+        exit = fadeOut(tween(300)),
         modifier = Modifier.fillMaxSize()
     ) {
         Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f))) {
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .align(Alignment.TopCenter)
-                    .statusBarsPadding()
-                    .padding(horizontal = 6.dp, vertical = 8.dp),
+                modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter).statusBarsPadding().padding(horizontal = 4.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = onClose) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Cerrar", tint = Color.White)
-                }
+                IconButton(onClick = onClose) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Cerrar", tint = Color.White) }
                 Column(Modifier.weight(1f)) {
                     Text(title, color = Color.White, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(subtitle, color = Color.White.copy(alpha = 0.72f), style = MaterialTheme.typography.labelSmall)
                 }
+                IconButton(onClick = onLock) { Icon(Icons.Rounded.LockOpen, "Bloquear", tint = Color.White) }
                 IconButton(onClick = onToggleFavorite) {
-                    Icon(
-                        imageVector = if (isFavorite) Icons.Rounded.Star else Icons.Rounded.StarBorder,
-                        contentDescription = "Favorito",
-                        tint = if (isFavorite) Color(0xFFFACC15) else Color.White
-                    )
+                    Icon(if (isFavorite) Icons.Rounded.Star else Icons.Rounded.StarBorder, "Favorito", tint = if (isFavorite) Color(0xFFFACC15) else Color.White)
                 }
-                IconButton(onClick = onToggleResize) {
-                    Icon(Icons.Rounded.AspectRatio, "Escala", tint = Color.White)
-                }
-                IconButton(onClick = onToggleRotate) {
-                    Icon(Icons.Rounded.ScreenRotation, "Rotar", tint = Color.White)
-                }
+                IconButton(onClick = onToggleResize) { Icon(Icons.Rounded.AspectRatio, "Escala", tint = Color.White) }
+                IconButton(onClick = onToggleRotate) { Icon(Icons.Rounded.ScreenRotation, "Rotar", tint = Color.White) }
             }
 
             Row(
                 modifier = Modifier.align(Alignment.Center),
-                horizontalArrangement = Arrangement.spacedBy(20.dp),
+                horizontalArrangement = Arrangement.spacedBy(18.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(onClick = onPrevious, enabled = hasPrevious) {
-                    Icon(Icons.Rounded.SkipPrevious, "Anterior", tint = if (hasPrevious) Color.White else Color.Gray, modifier = Modifier.size(34.dp))
+                    Icon(Icons.Rounded.SkipPrevious, "Anterior", tint = if (hasPrevious) Color.White else Color.Gray, modifier = Modifier.size(32.dp))
                 }
-                IconButton(onClick = onReplay10) {
-                    Icon(Icons.Rounded.Replay10, "-10s", tint = Color.White, modifier = Modifier.size(34.dp))
-                }
+                IconButton(onClick = onReplay10) { Icon(Icons.Rounded.Replay10, "-10s", tint = Color.White, modifier = Modifier.size(32.dp)) }
                 Surface(
                     shape = CircleShape,
                     color = MaterialTheme.colorScheme.primary.copy(alpha = 0.92f),
-                    modifier = Modifier.size(64.dp).clickable(onClick = onTogglePlay)
+                    modifier = Modifier.size(62.dp).clickable(onClick = onTogglePlay)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                            contentDescription = "Play/Pausa",
-                            tint = MaterialTheme.colorScheme.onPrimary,
-                            modifier = Modifier.size(36.dp)
-                        )
+                        Icon(if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, "Play/Pausa", tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(34.dp))
                     }
                 }
-                IconButton(onClick = onForward10) {
-                    Icon(Icons.Rounded.Forward10, "+10s", tint = Color.White, modifier = Modifier.size(34.dp))
-                }
+                IconButton(onClick = onForward10) { Icon(Icons.Rounded.Forward10, "+10s", tint = Color.White, modifier = Modifier.size(32.dp)) }
                 IconButton(onClick = onNext, enabled = hasNext) {
-                    Icon(Icons.Rounded.SkipNext, "Siguiente", tint = if (hasNext) Color.White else Color.Gray, modifier = Modifier.size(34.dp))
+                    Icon(Icons.Rounded.SkipNext, "Siguiente", tint = if (hasNext) Color.White else Color.Gray, modifier = Modifier.size(32.dp))
                 }
             }
 
             Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
-                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                modifier = Modifier.fillMaxWidth().align(Alignment.BottomCenter).navigationBarsPadding().padding(horizontal = 14.dp, vertical = 8.dp)
             ) {
-                Slider(
-                    value = activePosMs.toFloat(),
-                    onValueChange = { onSeekChange(it.toLong()) },
-                    onValueChangeFinished = onSeekFinish,
-                    valueRange = 0f..durationMs.coerceAtLeast(1L).toFloat(),
-                    colors = SliderDefaults.colors(
-                        thumbColor = MaterialTheme.colorScheme.primary,
-                        activeTrackColor = MaterialTheme.colorScheme.primary,
-                        inactiveTrackColor = Color.White.copy(alpha = 0.3f)
-                    )
-                )
+                ThinDraggableProgressBar(activePosMs, durationMs, onSeekChange, onSeekFinish)
+                Spacer(Modifier.height(4.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalAlignment = Alignment.Top
                 ) {
-                    Text("${formatTime(activePosMs)} / ${formatTime(durationMs)}", color = Color.White, style = MaterialTheme.typography.labelSmall)
+                    Column(horizontalAlignment = Alignment.Start) {
+                        Text("${formatTime(activePosMs)} / ${formatTime(durationMs)}", color = Color.White, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                        Spacer(Modifier.height(2.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Icon(
+                                imageVector = if (deviceStatus.isCharging) Icons.Rounded.BatteryChargingFull else Icons.Rounded.BatteryStd,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text("${deviceStatus.batteryPercent}%", color = Color.White.copy(alpha = 0.85f), style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text("-${formatTime(remainingMs)} / ${formatTime(durationMs)}", color = Color.White, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                        Text(deviceStatus.dateText, color = Color.White.copy(alpha = 0.82f), style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(deviceStatus.timeText, color = MaterialTheme.colorScheme.secondary, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Surface(
-                            shape = RoundedCornerShape(18.dp),
-                            color = Color.White.copy(alpha = 0.16f),
-                            contentColor = Color.White,
-                            modifier = Modifier.clickable(onClick = onToggleCarousel)
-                        ) {
-                            Row(Modifier.padding(horizontal = 9.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Surface(shape = RoundedCornerShape(18.dp), color = Color.White.copy(alpha = 0.16f), contentColor = Color.White, modifier = Modifier.clickable(onClick = onToggleCarousel)) {
+                            Row(Modifier.padding(horizontal = 9.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Icon(Icons.Rounded.FolderOpen, null, tint = Color.White, modifier = Modifier.size(15.dp))
                                 Text("$playlistSize", color = Color.White, style = MaterialTheme.typography.labelMedium)
                             }
@@ -606,7 +641,7 @@ private fun VideoControlsOverlay(
                             border = if (isCcActive) BorderStroke(1.dp, MaterialTheme.colorScheme.secondary) else null,
                             modifier = Modifier.clickable(onClick = onOpenCc)
                         ) {
-                            Row(Modifier.padding(horizontal = 9.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(Modifier.padding(horizontal = 9.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Icon(Icons.Rounded.Tune, null, tint = if (isCcActive) MaterialTheme.colorScheme.secondary else Color.White, modifier = Modifier.size(15.dp))
                                 Text("CC", color = if (isCcActive) MaterialTheme.colorScheme.secondary else Color.White, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                             }
@@ -618,7 +653,7 @@ private fun VideoControlsOverlay(
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
                             modifier = Modifier.clickable(onClick = onOpenSpeed)
                         ) {
-                            Row(Modifier.padding(horizontal = 9.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Row(Modifier.padding(horizontal = 9.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                                 Icon(Icons.Rounded.Speed, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(15.dp))
                                 Text(formatSpeedLabel(speed), color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                             }
@@ -631,45 +666,53 @@ private fun VideoControlsOverlay(
 }
 
 @Composable
-private fun FolderCarouselOverlay(
-    visible: Boolean,
-    folderName: String,
-    playlist: List<MediaItemLocal>,
-    currentIndex: Int,
-    onSelectIndex: (Int) -> Unit,
-    onDismiss: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    AnimatedVisibility(
-        visible = visible,
-        enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
-        exit = slideOutVertically(targetOffsetY = { it }) + fadeOut(),
-        modifier = modifier
-    ) {
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            color = Color(0xF50D0F12),
-            contentColor = Color.White,
-            shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
-        ) {
-            Column(Modifier.navigationBarsPadding().padding(vertical = 12.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "En esta carpeta: $folderName",
-                        color = Color.White,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    IconButton(onClick = onDismiss) {
-                        Icon(Icons.Rounded.Close, "Cerrar carrusel", tint = Color.White)
+private fun ThinDraggableProgressBar(posMs: Long, durMs: Long, onSeekChange: (Long) -> Unit, onSeekFinish: () -> Unit) {
+    val safeDur = durMs.coerceAtLeast(1L)
+    val frac = (posMs.toFloat() / safeDur.toFloat()).coerceIn(0f, 1f)
+    var barWidth by remember { mutableIntStateOf(1) }
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(26.dp)
+            .onSizeChanged { barWidth = it.width.coerceAtLeast(1) }
+            .pointerInput(durMs) {
+                detectTapGestures { offset ->
+                    val ratio = (offset.x / barWidth.toFloat()).coerceIn(0f, 1f)
+                    onSeekChange((ratio * safeDur).toLong()); onSeekFinish()
+                }
+            }
+            .pointerInput(durMs) {
+                detectHorizontalDragGestures(
+                    onDragEnd = { onSeekFinish() },
+                    onDragCancel = { onSeekFinish() },
+                    onHorizontalDrag = { change, _ ->
+                        change.consume()
+                        val ratio = (change.position.x / barWidth.toFloat()).coerceIn(0f, 1f)
+                        onSeekChange((ratio * safeDur).toLong())
                     }
+                )
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            if (frac > 0.002f) Box(Modifier.weight(frac).height(3.5.dp).clip(RoundedCornerShape(2.dp)).background(MaterialTheme.colorScheme.primary))
+            Box(Modifier.size(11.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary))
+            if (1f - frac > 0.002f) Box(Modifier.weight(1f - frac).height(3.5.dp).clip(RoundedCornerShape(2.dp)).background(Color.White.copy(alpha = 0.28f)))
+        }
+    }
+}
+
+@Composable
+private fun FolderCarouselOverlay(
+    visible: Boolean, folderName: String, playlist: List<MediaItemLocal>, currentIndex: Int,
+    onSelectIndex: (Int) -> Unit, onDismiss: () -> Unit, modifier: Modifier = Modifier
+) {
+    AnimatedVisibility(visible, enter = slideInVertically { it } + fadeIn(), exit = slideOutVertically { it } + fadeOut(), modifier = modifier) {
+        Surface(Modifier.fillMaxWidth(), color = Color(0xF50D0F12), contentColor = Color.White, shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)) {
+            Column(Modifier.navigationBarsPadding().padding(vertical = 12.dp)) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("En esta carpeta: $folderName", color = Color.White, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    IconButton(onClick = onDismiss) { Icon(Icons.Rounded.Close, "Cerrar carrusel", tint = Color.White) }
                 }
                 LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     itemsIndexed(playlist, key = { _, item -> item.id }) { index, item ->
@@ -677,10 +720,7 @@ private fun FolderCarouselOverlay(
                         val thumb = rememberMediaThumbnail(item.uri, MediaType.VIDEO, item.id)
                         Card(
                             modifier = Modifier.width(172.dp).clickable { onSelectIndex(index) },
-                            colors = CardDefaults.cardColors(
-                                containerColor = if (isCurrent) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else Color(0xFF171A21),
-                                contentColor = Color.White
-                            ),
+                            colors = CardDefaults.cardColors(containerColor = if (isCurrent) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else Color(0xFF171A21), contentColor = Color.White),
                             border = if (isCurrent) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null,
                             shape = RoundedCornerShape(12.dp)
                         ) {
