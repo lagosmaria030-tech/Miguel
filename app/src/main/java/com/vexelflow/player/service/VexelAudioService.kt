@@ -14,6 +14,16 @@ import com.vexelflow.player.MainActivity
 import com.vexelflow.player.data.db.PlaybackTelemetryTracker
 import com.vexelflow.player.model.MediaItemLocal
 import com.vexelflow.player.model.MediaType
+import kotlinx.coroutines.flow.MutableStateFlow
+
+data class MiniPlayerState(
+    val mediaId: Long = 0L,
+    val title: String = "",
+    val artist: String = "",
+    val folderName: String = "",
+    val uri: Uri? = null,
+    val isPlaying: Boolean = false
+)
 
 object PlaybackBridge {
     @Volatile
@@ -22,13 +32,36 @@ object PlaybackBridge {
     @Volatile
     var activeAudioPlayer: ExoPlayer? = null
 
+    val miniState = MutableStateFlow<MiniPlayerState?>(null)
+
+    var lastPlaylist: List<MediaItemLocal> = emptyList()
+    var lastFolderTitle: String = "Audio"
+
     fun pauseBackgroundAudio() {
         activeAudioPlayer?.let { p ->
-            if (p.isPlaying || p.playWhenReady) {
-                p.pause()
-            }
+            if (p.isPlaying || p.playWhenReady) p.pause()
         }
     }
+
+    fun togglePlayPause() {
+        activeAudioPlayer?.let { p ->
+            if (p.isPlaying) p.pause() else p.play()
+        }
+    }
+
+    fun skipNext() {
+        activeAudioPlayer?.let { p ->
+            if (p.hasNextMediaItem()) p.seekToNextMediaItem()
+        }
+    }
+
+    fun skipPrevious() {
+        activeAudioPlayer?.let { p ->
+            if (p.hasPreviousMediaItem()) p.seekToPreviousMediaItem()
+        }
+    }
+
+    fun currentIndex(): Int = activeAudioPlayer?.currentMediaItemIndex ?: 0
 }
 
 class VexelAudioService : MediaSessionService() {
@@ -59,17 +92,20 @@ class VexelAudioService : MediaSessionService() {
                 } else {
                     tracker?.onIsPlayingChanged(isPlaying)
                 }
+                publishMiniState(exoPlayer)
             }
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 if (mediaItem != null) {
                     beginTrackingItem(mediaItem, exoPlayer.isPlaying)
                 }
+                publishMiniState(exoPlayer)
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
                 val dur = exoPlayer.duration
                 if (dur > 0L) tracker?.updateKnownDuration(dur)
+                publishMiniState(exoPlayer)
             }
         })
 
@@ -86,6 +122,27 @@ class VexelAudioService : MediaSessionService() {
         mediaSession = MediaSession.Builder(this, exoPlayer)
             .setSessionActivity(pendingIntent)
             .build()
+    }
+
+    private fun publishMiniState(exoPlayer: ExoPlayer) {
+        val item = exoPlayer.currentMediaItem
+        if (item == null) {
+            PlaybackBridge.miniState.value = null
+            return
+        }
+        val extras = item.mediaMetadata.extras
+        val title = item.mediaMetadata.title?.toString() ?: "Audio"
+        val artist = item.mediaMetadata.artist?.toString() ?: "Artista desconocido"
+        val folder = extras?.getString("folderName") ?: "Audio"
+        val mediaId = extras?.getLong("mediaId") ?: item.hashCode().toLong()
+        PlaybackBridge.miniState.value = MiniPlayerState(
+            mediaId = mediaId,
+            title = title,
+            artist = artist,
+            folderName = folder,
+            uri = item.localConfiguration?.uri,
+            isPlaying = exoPlayer.isPlaying
+        )
     }
 
     private fun beginTrackingItem(mediaItem: MediaItem, playing: Boolean) {
@@ -132,6 +189,7 @@ class VexelAudioService : MediaSessionService() {
 
     override fun onDestroy() {
         PlaybackBridge.activeAudioPlayer = null
+        PlaybackBridge.miniState.value = null
         tracker?.stopAndFlush()
         tracker = null
         mediaSession?.run {

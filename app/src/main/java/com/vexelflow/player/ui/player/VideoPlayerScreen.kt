@@ -13,6 +13,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -77,6 +78,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -100,6 +102,7 @@ import com.vexelflow.player.data.db.FavoriteEntity
 import com.vexelflow.player.data.db.PlaybackPositionEntity
 import com.vexelflow.player.data.db.PlaybackTelemetryTracker
 import com.vexelflow.player.data.db.VexelDatabase
+import com.vexelflow.player.data.rememberMediaThumbnail
 import com.vexelflow.player.model.MediaItemLocal
 import com.vexelflow.player.model.MediaType
 import com.vexelflow.player.service.PlaybackBridge
@@ -289,7 +292,7 @@ fun VideoPlayerScreen(
 
     LaunchedEffect(isDraggingGesture, gestureTick) {
         if (!isDraggingGesture && showGestureBar) {
-            delay(450L)
+            delay(200L)
             showGestureBar = false
         }
     }
@@ -643,21 +646,46 @@ private fun FolderCarouselOverlay(
                 LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     itemsIndexed(playlist, key = { _, item -> item.id }) { index, item ->
                         val isCurrent = index == currentIndex
+                        val thumb = rememberMediaThumbnail(item.uri, MediaType.VIDEO, item.id)
                         Card(
-                            modifier = Modifier.width(175.dp).clickable { onSelectIndex(index) },
+                            modifier = Modifier.width(172.dp).clickable { onSelectIndex(index) },
                             colors = CardDefaults.cardColors(
-                                containerColor = if (isCurrent) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f) else MaterialTheme.colorScheme.surfaceVariant
+                                containerColor = if (isCurrent) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant
                             ),
-                            border = if (isCurrent) BorderStroke(1.dp, MaterialTheme.colorScheme.primary) else null,
+                            border = if (isCurrent) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null,
                             shape = RoundedCornerShape(12.dp)
                         ) {
-                            Column(Modifier.padding(10.dp)) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Icon(Icons.Rounded.VideoFile, null, tint = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary, modifier = Modifier.size(18.dp))
-                                    Text(formatTime(item.durationMs), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Column {
+                                Box(
+                                    modifier = Modifier.fillMaxWidth().height(94.dp).background(Color.Black),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (thumb != null) {
+                                        Image(thumb, item.name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                                    } else {
+                                        Icon(Icons.Rounded.VideoFile, null, tint = MaterialTheme.colorScheme.secondary, modifier = Modifier.size(30.dp))
+                                    }
+                                    Surface(
+                                        color = Color.Black.copy(alpha = 0.78f),
+                                        shape = RoundedCornerShape(4.dp),
+                                        modifier = Modifier.align(Alignment.BottomEnd).padding(5.dp)
+                                    ) {
+                                        Text(
+                                            text = formatTime(item.durationMs),
+                                            color = Color.White,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                        )
+                                    }
                                 }
-                                Spacer(Modifier.height(6.dp))
-                                Text(item.name, style = MaterialTheme.typography.bodySmall, fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    text = item.name,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                         }
                     }

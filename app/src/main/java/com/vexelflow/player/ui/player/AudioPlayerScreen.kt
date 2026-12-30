@@ -6,6 +6,7 @@ import android.media.AudioManager
 import android.os.Bundle
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -68,6 +69,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -82,15 +84,19 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.vexelflow.player.data.db.FavoriteEntity
 import com.vexelflow.player.data.db.VexelDatabase
+import com.vexelflow.player.data.rememberMediaThumbnail
 import com.vexelflow.player.model.MediaItemLocal
 import com.vexelflow.player.model.MediaType
+import com.vexelflow.player.service.PlaybackBridge
 import com.vexelflow.player.service.VexelAudioService
 import com.vexelflow.player.ui.components.HorizontalVolumeBar
 import com.vexelflow.player.ui.components.SpeedSelectorSheet
+import com.vexelflow.player.ui.components.VerticalGestureBar
 import com.vexelflow.player.ui.components.formatSpeedLabel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
+import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -98,6 +104,7 @@ fun AudioPlayerScreen(
     playlist: List<MediaItemLocal>,
     initialIndex: Int,
     folderName: String,
+    resumeExisting: Boolean = false,
     onClose: () -> Unit
 ) {
     val context = LocalContext.current
@@ -116,6 +123,8 @@ fun AudioPlayerScreen(
     var seekPosMs by remember { mutableLongStateOf(0L) }
     var speed by remember { mutableFloatStateOf(1.00f) }
     var showSpeedSheet by remember { mutableStateOf(false) }
+    var showVolHud by remember { mutableStateOf(false) }
+    var volHudTick by remember { mutableIntStateOf(0) }
 
     val currentItem = playlist.getOrNull(currentIndex)
     val favKeysFlow = remember { dao.observeFavoriteKeysByType(MediaType.AUDIO.name) }
@@ -138,28 +147,39 @@ fun AudioPlayerScreen(
         controllerFuture.addListener({
             val ctrl = runCatching { controllerFuture.get() }.getOrNull() ?: return@addListener
             controller = ctrl
-            val mediaItems = playlist.map { item ->
-                val extras = Bundle().apply {
-                    putString("folderName", folderName)
-                    putLong("durationMs", item.durationMs)
-                    putLong("mediaId", item.id)
-                }
-                MediaItem.Builder()
-                    .setMediaId(item.id.toString())
-                    .setUri(item.uri)
-                    .setMediaMetadata(
-                        MediaMetadata.Builder()
-                            .setTitle(item.name)
-                            .setArtist(item.artist ?: "Artista desconocido")
-                            .setExtras(extras)
-                            .build()
-                    )
-                    .build()
-            }
+            PlaybackBridge.lastPlaylist = playlist
+            PlaybackBridge.lastFolderTitle = folderName
             ctrl.addListener(listener)
-            ctrl.setMediaItems(mediaItems, initialIndex, 0L)
-            ctrl.prepare()
-            ctrl.play()
+            if (resumeExisting && ctrl.mediaItemCount > 0) {
+                val idx = ctrl.currentMediaItemIndex
+                if (idx in playlist.indices) currentIndex = idx
+                isPlaying = ctrl.isPlaying
+                currentPosMs = ctrl.currentPosition.coerceAtLeast(0L)
+                durationMs = ctrl.duration.coerceAtLeast(0L)
+                speed = ctrl.playbackParameters.speed
+            } else {
+                val mediaItems = playlist.map { item ->
+                    val extras = Bundle().apply {
+                        putString("folderName", folderName)
+                        putLong("durationMs", item.durationMs)
+                        putLong("mediaId", item.id)
+                    }
+                    MediaItem.Builder()
+                        .setMediaId(item.id.toString())
+                        .setUri(item.uri)
+                        .setMediaMetadata(
+                            MediaMetadata.Builder()
+                                .setTitle(item.name)
+                                .setArtist(item.artist ?: "Artista desconocido")
+                                .setExtras(extras)
+                                .build()
+                        )
+                        .build()
+                }
+                ctrl.setMediaItems(mediaItems, initialIndex, 0L)
+                ctrl.prepare()
+                ctrl.play()
+            }
         }, ContextCompat.getMainExecutor(context))
 
         onDispose {
@@ -180,8 +200,17 @@ fun AudioPlayerScreen(
             if (sysVol != currentVolume) {
                 currentVolume = sysVol
                 if (sysVol > 0) lastNonZeroVolume = sysVol
+                showVolHud = true
+                volHudTick++
             }
             delay(250L)
+        }
+    }
+
+    LaunchedEffect(volHudTick) {
+        if (volHudTick > 0) {
+            delay(200L)
+            showVolHud = false
         }
     }
 
@@ -192,9 +221,7 @@ fun AudioPlayerScreen(
         topBar = {
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
-                navigationIcon = {
-                    IconButton(onClick = onClose) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Volver") }
-                },
+                navigationIcon = { IconButton(onClick = onClose) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Volver") } },
                 title = {
                     Column {
                         Text(folderName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -210,11 +237,7 @@ fun AudioPlayerScreen(
                             else dao.upsertFavorite(FavoriteEntity(key, item.id, MediaType.AUDIO.name, item.name, System.currentTimeMillis()))
                         }
                     }) {
-                        Icon(
-                            imageVector = if (isCurrentFavorite) Icons.Rounded.Star else Icons.Rounded.StarBorder,
-                            contentDescription = "Favorito",
-                            tint = if (isCurrentFavorite) Color(0xFFFACC15) else MaterialTheme.colorScheme.onSurface
-                        )
+                        Icon(if (isCurrentFavorite) Icons.Rounded.Star else Icons.Rounded.StarBorder, "Favorito", tint = if (isCurrentFavorite) Color(0xFFFACC15) else MaterialTheme.colorScheme.onSurface)
                     }
                     Surface(
                         shape = RoundedCornerShape(20.dp),
@@ -222,11 +245,7 @@ fun AudioPlayerScreen(
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
                         modifier = Modifier.padding(end = 10.dp).clickable { showSpeedSheet = true }
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
+                        Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             Icon(Icons.Rounded.Speed, "Velocidad", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
                             Text(formatSpeedLabel(speed), color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                         }
@@ -235,40 +254,35 @@ fun AudioPlayerScreen(
             )
         }
     ) { innerPadding ->
-        AudioPlayerBody(
-            modifier = Modifier.padding(innerPadding),
-            folderName = folderName,
-            playlist = playlist,
-            currentIndex = currentIndex,
-            currentItem = currentItem,
-            isPlaying = isPlaying,
-            activePosMs = if (isSeeking) seekPosMs else currentPosMs,
-            durationMs = durationMs,
-            speed = speed,
-            currentVolume = currentVolume,
-            maxVolume = maxVolume,
-            hasPrevious = controller?.hasPreviousMediaItem() == true,
-            hasNext = controller?.hasNextMediaItem() == true,
-            onVolumeChange = { newVol ->
-                val clamped = newVol.coerceIn(0, maxVolume)
-                currentVolume = clamped; if (clamped > 0) lastNonZeroVolume = clamped
-                audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, clamped, 0)
-            },
-            onToggleMute = {
-                val target = if (currentVolume > 0) 0 else lastNonZeroVolume
-                currentVolume = target
-                audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, target, 0)
-            },
-            onSeekChange = { isSeeking = true; seekPosMs = it },
-            onSeekFinish = { controller?.seekTo(seekPosMs); isSeeking = false },
-            onPrevious = { controller?.seekToPreviousMediaItem() },
-            onReplay10 = { controller?.let { it.seekTo((it.currentPosition - 10_000L).coerceAtLeast(0L)) } },
-            onTogglePlay = { controller?.let { if (it.isPlaying) it.pause() else it.play() } },
-            onForward10 = { controller?.let { it.seekTo((it.currentPosition + 10_000L).coerceAtMost(it.duration.coerceAtLeast(0L))) } },
-            onNext = { controller?.seekToNextMediaItem() },
-            onOpenSpeed = { showSpeedSheet = true },
-            onSelectTrack = { idx -> controller?.let { it.seekToDefaultPosition(idx); it.play() } }
-        )
+        Box(Modifier.fillMaxSize().padding(innerPadding)) {
+            AudioPlayerBody(
+                folderName = folderName, playlist = playlist, currentIndex = currentIndex, currentItem = currentItem,
+                isPlaying = isPlaying, activePosMs = if (isSeeking) seekPosMs else currentPosMs, durationMs = durationMs,
+                speed = speed, currentVolume = currentVolume, maxVolume = maxVolume,
+                hasPrevious = controller?.hasPreviousMediaItem() == true, hasNext = controller?.hasNextMediaItem() == true,
+                onVolumeChange = { v ->
+                    val c = v.coerceIn(0, maxVolume); currentVolume = c; if (c > 0) lastNonZeroVolume = c
+                    audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, c, 0)
+                },
+                onToggleMute = {
+                    val t = if (currentVolume > 0) 0 else lastNonZeroVolume; currentVolume = t
+                    audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, t, 0)
+                },
+                onSeekChange = { isSeeking = true; seekPosMs = it },
+                onSeekFinish = { controller?.seekTo(seekPosMs); isSeeking = false },
+                onPrevious = { controller?.seekToPreviousMediaItem() },
+                onReplay10 = { controller?.let { it.seekTo((it.currentPosition - 10_000L).coerceAtLeast(0L)) } },
+                onTogglePlay = { controller?.let { if (it.isPlaying) it.pause() else it.play() } },
+                onForward10 = { controller?.let { it.seekTo((it.currentPosition + 10_000L).coerceAtMost(it.duration.coerceAtLeast(0L))) } },
+                onNext = { controller?.seekToNextMediaItem() },
+                onOpenSpeed = { showSpeedSheet = true },
+                onSelectTrack = { idx -> controller?.let { it.seekToDefaultPosition(idx); it.play() } }
+            )
+            if (showVolHud) {
+                val frac = currentVolume.toFloat() / maxVolume.toFloat()
+                VerticalGestureBar(true, frac, (frac * 100f).roundToInt(), Modifier.align(Alignment.Center))
+            }
+        }
     }
 
     if (showSpeedSheet) {
@@ -303,6 +317,8 @@ private fun AudioPlayerBody(
     onSelectTrack: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val coverArt = rememberMediaThumbnail(currentItem?.uri, MediaType.AUDIO, currentItem?.id ?: -1L)
+
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -313,17 +329,26 @@ private fun AudioPlayerBody(
     ) {
         Box(
             modifier = Modifier
-                .size(115.dp)
+                .size(135.dp)
                 .clip(RoundedCornerShape(24.dp))
                 .background(MaterialTheme.colorScheme.surfaceVariant),
             contentAlignment = Alignment.Center
         ) {
-            Icon(
-                imageVector = if (isPlaying) Icons.Rounded.GraphicEq else Icons.Rounded.MusicNote,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(58.dp)
-            )
+            if (coverArt != null) {
+                Image(
+                    bitmap = coverArt,
+                    contentDescription = currentItem?.name,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Icon(
+                    imageVector = if (isPlaying) Icons.Rounded.GraphicEq else Icons.Rounded.MusicNote,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(62.dp)
+                )
+            }
         }
 
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -422,18 +447,31 @@ private fun AudioPlayerBody(
             LazyRow(contentPadding = PaddingValues(end = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 itemsIndexed(playlist, key = { _, item -> item.id }) { index, item ->
                     val isCurrent = index == currentIndex
+                    val itemArt = rememberMediaThumbnail(item.uri, MediaType.AUDIO, item.id)
                     Card(
-                        modifier = Modifier.width(155.dp).clickable { onSelectTrack(index) },
+                        modifier = Modifier.width(170.dp).clickable { onSelectTrack(index) },
                         colors = CardDefaults.cardColors(
                             containerColor = if (isCurrent) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant
                         ),
                         border = if (isCurrent) BorderStroke(1.dp, MaterialTheme.colorScheme.primary) else null,
                         shape = RoundedCornerShape(12.dp)
                     ) {
-                        Column(Modifier.padding(10.dp)) {
-                            Text(item.name, style = MaterialTheme.typography.bodySmall, fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            Spacer(Modifier.height(4.dp))
-                            Text(formatAudioTime(item.durationMs), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                modifier = Modifier.size(38.dp).clip(RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.background),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (itemArt != null) {
+                                    Image(itemArt, item.name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                                } else {
+                                    Icon(Icons.Rounded.MusicNote, null, tint = MaterialTheme.colorScheme.secondary, modifier = Modifier.size(20.dp))
+                                }
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(item.name, style = MaterialTheme.typography.bodySmall, fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(formatAudioTime(item.durationMs), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
                         }
                     }
                 }

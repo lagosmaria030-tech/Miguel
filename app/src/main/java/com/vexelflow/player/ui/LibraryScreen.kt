@@ -10,6 +10,8 @@ import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -38,11 +40,16 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.LibraryMusic
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SdCard
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.VideoFile
 import androidx.compose.material.icons.rounded.VideoLibrary
@@ -78,6 +85,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -85,11 +93,14 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.vexelflow.player.data.MediaScanner
 import com.vexelflow.player.data.db.VexelDatabase
+import com.vexelflow.player.data.rememberMediaThumbnail
 import com.vexelflow.player.model.MediaFolder
 import com.vexelflow.player.model.MediaItemLocal
 import com.vexelflow.player.model.MediaType
 import com.vexelflow.player.model.SortOrder
 import com.vexelflow.player.model.StorageLocation
+import com.vexelflow.player.service.MiniPlayerState
+import com.vexelflow.player.service.PlaybackBridge
 import com.vexelflow.player.ui.history.HistoryScreen
 import com.vexelflow.player.ui.player.AudioPlayerScreen
 import com.vexelflow.player.ui.player.VideoPlayerScreen
@@ -119,8 +130,10 @@ fun LibraryScreen() {
     var activeIndex by remember { mutableIntStateOf(-1) }
     var activePlayerType by remember { mutableStateOf<MediaType?>(null) }
     var activeFolderTitle by remember { mutableStateOf("Vexel Flow") }
+    var resumeAudioExisting by remember { mutableStateOf(false) }
 
     val currentMediaType = if (activeTab == 1) MediaType.AUDIO else MediaType.VIDEO
+    val miniPlayerState by PlaybackBridge.miniState.collectAsState()
 
     val favKeysFlow = remember(currentMediaType) { dao.observeFavoriteKeysByType(currentMediaType.name) }
     val favKeysList by favKeysFlow.collectAsState(initial = emptyList())
@@ -135,20 +148,18 @@ fun LibraryScreen() {
         }
     }
 
-    val permissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestMultiplePermissions()
-    ) {
+    val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         hasPermission = checkMediaPermission(context)
         if (hasPermission) refreshTrigger++
     }
-
     val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
     LaunchedEffect(hasPermission) {
         if (hasPermission && !notifAsked && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             notifAsked = true
-            val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
-            if (!granted) notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
         }
     }
 
@@ -190,8 +201,7 @@ fun LibraryScreen() {
     val favoriteItems = remember(folders, favoriteKeySet, searchQuery, sortOrder, currentMediaType) {
         val q = searchQuery.trim()
         val favs = folders.flatMap { it.items }.filter { it.favoriteKey(currentMediaType) in favoriteKeySet }
-        val byQ = if (q.isBlank()) favs else favs.filter { it.name.contains(q, true) || it.artist?.contains(q, true) == true }
-        sortItems(byQ)
+        sortItems(if (q.isBlank()) favs else favs.filter { it.name.contains(q, true) || it.artist?.contains(q, true) == true })
     }
 
     val globalMatchingFiles = remember(folders, libraryFilter, searchQuery, selectedFolder, sortOrder) {
@@ -212,7 +222,9 @@ fun LibraryScreen() {
         return
     }
     if (activePlayerType == MediaType.AUDIO && activeIndex in activePlaylist.indices) {
-        AudioPlayerScreen(activePlaylist, activeIndex, activeFolderTitle) { activePlayerType = null; activeIndex = -1 }
+        AudioPlayerScreen(activePlaylist, activeIndex, activeFolderTitle, resumeAudioExisting) {
+            activePlayerType = null; activeIndex = -1; resumeAudioExisting = false
+        }
         return
     }
 
@@ -235,7 +247,7 @@ fun LibraryScreen() {
                 navigationIcon = {
                     if (selectedFolder != null && activeTab != 2) {
                         IconButton(onClick = { selectedFolder = null }) {
-                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Volver")
+                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Volver")
                         }
                     }
                 },
@@ -266,16 +278,14 @@ fun LibraryScreen() {
                     if (hasPermission && activeTab != 2) {
                         Box {
                             IconButton(onClick = { showSortMenu = true }) {
-                                Icon(Icons.AutoMirrored.Rounded.Sort, contentDescription = "Ordenar")
+                                Icon(Icons.AutoMirrored.Rounded.Sort, "Ordenar")
                             }
                             DropdownMenu(expanded = showSortMenu, onDismissRequest = { showSortMenu = false }) {
                                 SortOrder.entries.forEach { option ->
                                     DropdownMenuItem(
                                         text = { Text(option.label) },
                                         leadingIcon = {
-                                            if (sortOrder == option) {
-                                                Icon(Icons.Rounded.Check, null, tint = MaterialTheme.colorScheme.primary)
-                                            }
+                                            if (sortOrder == option) Icon(Icons.Rounded.Check, null, tint = MaterialTheme.colorScheme.primary)
                                         },
                                         onClick = { sortOrder = option; showSortMenu = false }
                                     )
@@ -293,26 +303,46 @@ fun LibraryScreen() {
             )
         },
         bottomBar = {
-            if (selectedFolder == null || activeTab == 2) {
-                NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
-                    NavigationBarItem(
-                        selected = activeTab == 0,
-                        onClick = { activeTab = 0; selectedFolder = null; searchQuery = "" },
-                        icon = { Icon(Icons.Rounded.VideoLibrary, "Videos") },
-                        label = { Text("Videos") }
+            Column(Modifier.fillMaxWidth()) {
+                miniPlayerState?.let { ms ->
+                    AudioMiniPlayerBar(
+                        state = ms,
+                        onOpenFullPlayer = {
+                            val pl = PlaybackBridge.lastPlaylist
+                            if (pl.isNotEmpty()) {
+                                activePlaylist = pl
+                                activeIndex = PlaybackBridge.currentIndex().coerceIn(pl.indices)
+                                activeFolderTitle = PlaybackBridge.lastFolderTitle
+                                resumeAudioExisting = true
+                                activePlayerType = MediaType.AUDIO
+                            }
+                        },
+                        onPrevious = { PlaybackBridge.skipPrevious() },
+                        onTogglePlay = { PlaybackBridge.togglePlayPause() },
+                        onNext = { PlaybackBridge.skipNext() }
                     )
-                    NavigationBarItem(
-                        selected = activeTab == 1,
-                        onClick = { activeTab = 1; selectedFolder = null; searchQuery = "" },
-                        icon = { Icon(Icons.Rounded.LibraryMusic, "Audio") },
-                        label = { Text("Audio") }
-                    )
-                    NavigationBarItem(
-                        selected = activeTab == 2,
-                        onClick = { activeTab = 2; selectedFolder = null },
-                        icon = { Icon(Icons.Rounded.CalendarMonth, "Historial") },
-                        label = { Text("Historial") }
-                    )
+                }
+                if (selectedFolder == null || activeTab == 2) {
+                    NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
+                        NavigationBarItem(
+                            selected = activeTab == 0,
+                            onClick = { activeTab = 0; selectedFolder = null; searchQuery = "" },
+                            icon = { Icon(Icons.Rounded.VideoLibrary, "Videos") },
+                            label = { Text("Videos") }
+                        )
+                        NavigationBarItem(
+                            selected = activeTab == 1,
+                            onClick = { activeTab = 1; selectedFolder = null; searchQuery = "" },
+                            icon = { Icon(Icons.Rounded.LibraryMusic, "Audio") },
+                            label = { Text("Audio") }
+                        )
+                        NavigationBarItem(
+                            selected = activeTab == 2,
+                            onClick = { activeTab = 2; selectedFolder = null },
+                            icon = { Icon(Icons.Rounded.CalendarMonth, "Historial") },
+                            label = { Text("Historial") }
+                        )
+                    }
                 }
             }
         }
@@ -332,9 +362,7 @@ fun LibraryScreen() {
                     },
                     leadingIcon = { Icon(Icons.Rounded.Search, null) },
                     trailingIcon = {
-                        if (searchQuery.isNotEmpty()) {
-                            IconButton(onClick = { searchQuery = "" }) { Icon(Icons.Rounded.Close, "Limpiar") }
-                        }
+                        if (searchQuery.isNotEmpty()) IconButton(onClick = { searchQuery = "" }) { Icon(Icons.Rounded.Close, "Limpiar") }
                     },
                     singleLine = true,
                     shape = RoundedCornerShape(14.dp)
@@ -373,19 +401,26 @@ fun LibraryScreen() {
                     isLoading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
                     selectedFolder == null && libraryFilter == 3 -> {
                         if (favoriteItems.isEmpty()) {
-                            EmptyLibraryView(
-                                label = "Aún no tienes favoritos aquí. Toca la estrella dentro del reproductor para guardarlos.",
-                                onRefresh = { libraryFilter = 0 }
-                            )
+                            EmptyLibraryView("Aún no tienes favoritos aquí. Toca la estrella dentro del reproductor para guardarlos.") { libraryFilter = 0 }
                         } else {
                             LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                if (currentMediaType == MediaType.AUDIO) {
+                                    item {
+                                        ShuffleRowButton {
+                                            val shuffled = favoriteItems.shuffled()
+                                            activePlaylist = shuffled; activeIndex = 0
+                                            activeFolderTitle = "Audio Favoritos"; resumeAudioExisting = false
+                                            activePlayerType = MediaType.AUDIO
+                                        }
+                                    }
+                                }
                                 items(favoriteItems, key = { "fav_${it.id}" }) { item ->
                                     val prog = if (currentMediaType == MediaType.VIDEO) videoProgressMap[item.favoriteKey(MediaType.VIDEO)] else null
                                     MediaFileCard(item, currentMediaType, prog) {
                                         activePlaylist = favoriteItems
                                         activeIndex = favoriteItems.indexOfFirst { it.id == item.id }.coerceAtLeast(0)
                                         activeFolderTitle = if (activeTab == 0) "Videos Favoritos" else "Audio Favoritos"
-                                        activePlayerType = currentMediaType
+                                        resumeAudioExisting = false; activePlayerType = currentMediaType
                                     }
                                 }
                             }
@@ -394,14 +429,13 @@ fun LibraryScreen() {
                     selectedFolder == null -> {
                         if (sortedFilteredFolders.isEmpty() && globalMatchingFiles.isEmpty()) {
                             EmptyLibraryView(
-                                label = when {
+                                when {
                                     searchQuery.isNotBlank() -> "Sin resultados para \"$searchQuery\""
                                     libraryFilter == 2 -> "No se encontraron archivos en Tarjeta SD"
                                     currentMediaType == MediaType.VIDEO -> "No se encontraron videos en el teléfono"
                                     else -> "No se encontraron audios en el teléfono"
-                                },
-                                onRefresh = { refreshTrigger++ }
-                            )
+                                }
+                            ) { refreshTrigger++ }
                         } else {
                             LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 if (sortedFilteredFolders.isNotEmpty()) {
@@ -409,7 +443,7 @@ fun LibraryScreen() {
                                         item { Text("Carpetas (${sortedFilteredFolders.size})", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary) }
                                     }
                                     items(sortedFilteredFolders, key = { it.key }) { folder ->
-                                        FolderCard(folder) { selectedFolder = folder }
+                                        FolderCard(folder, currentMediaType) { selectedFolder = folder }
                                     }
                                 }
                                 if (globalMatchingFiles.isNotEmpty()) {
@@ -420,7 +454,7 @@ fun LibraryScreen() {
                                             val parent = folders.find { it.key == item.folderKey }?.items ?: globalMatchingFiles
                                             activePlaylist = sortItems(parent)
                                             activeIndex = activePlaylist.indexOfFirst { it.id == item.id }.coerceAtLeast(0)
-                                            activeFolderTitle = item.folderName
+                                            activeFolderTitle = item.folderName; resumeAudioExisting = false
                                             activePlayerType = currentMediaType
                                         }
                                     }
@@ -438,12 +472,21 @@ fun LibraryScreen() {
                             EmptyLibraryView("Sin archivos que coincidan con \"$searchQuery\"") { searchQuery = "" }
                         } else {
                             LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                if (currentMediaType == MediaType.AUDIO) {
+                                    item {
+                                        ShuffleRowButton {
+                                            activePlaylist = sortedList.shuffled(); activeIndex = 0
+                                            activeFolderTitle = selectedFolder!!.name; resumeAudioExisting = false
+                                            activePlayerType = MediaType.AUDIO
+                                        }
+                                    }
+                                }
                                 items(sortedList, key = { it.id }) { item ->
                                     val prog = if (currentMediaType == MediaType.VIDEO) videoProgressMap[item.favoriteKey(MediaType.VIDEO)] else null
                                     MediaFileCard(item, currentMediaType, prog) {
                                         activePlaylist = sortedList
                                         activeIndex = sortedList.indexOfFirst { it.id == item.id }.coerceAtLeast(0)
-                                        activeFolderTitle = selectedFolder!!.name
+                                        activeFolderTitle = selectedFolder!!.name; resumeAudioExisting = false
                                         activePlayerType = currentMediaType
                                     }
                                 }
@@ -457,27 +500,99 @@ fun LibraryScreen() {
 }
 
 @Composable
-private fun FolderCard(folder: MediaFolder, onClick: () -> Unit) {
+private fun AudioMiniPlayerBar(
+    state: MiniPlayerState,
+    onOpenFullPlayer: () -> Unit,
+    onPrevious: () -> Unit,
+    onTogglePlay: () -> Unit,
+    onNext: () -> Unit
+) {
+    val art = rememberMediaThumbnail(state.uri, MediaType.AUDIO, state.mediaId)
+    Surface(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp).clickable(onClick = onOpenFullPlayer),
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.28f))
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier.size(42.dp).clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.background),
+                contentAlignment = Alignment.Center
+            ) {
+                if (art != null) Image(art, state.title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                else Icon(Icons.Rounded.MusicNote, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
+            }
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Text(state.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(state.artist, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            IconButton(onClick = onPrevious, modifier = Modifier.size(36.dp)) {
+                Icon(Icons.Rounded.SkipPrevious, "Anterior")
+            }
+            IconButton(onClick = onTogglePlay, modifier = Modifier.size(38.dp)) {
+                Icon(if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, "Play/Pausa", tint = MaterialTheme.colorScheme.primary)
+            }
+            IconButton(onClick = onNext, modifier = Modifier.size(36.dp)) {
+                Icon(Icons.Rounded.SkipNext, "Siguiente")
+            }
+        }
+    }
+}
+
+@Composable
+private fun ShuffleRowButton(onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)),
+            modifier = Modifier.clickable(onClick = onClick)
+        ) {
+            Row(Modifier.padding(horizontal = 14.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Icon(Icons.Rounded.Shuffle, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
+                Text("REPROD. ALEATORIA", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
+@Composable
+private fun FolderCard(folder: MediaFolder, type: MediaType, onClick: () -> Unit) {
     val isSd = folder.storageLocation == StorageLocation.SD_CARD
+    val sample = folder.items.firstOrNull()
+    val thumb = rememberMediaThumbnail(sample?.uri, type, sample?.id ?: -1L)
     Card(
         modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
         shape = RoundedCornerShape(14.dp)
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(14.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
+        Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(
-                modifier = Modifier
-                    .size(46.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
+                modifier = Modifier.size(52.dp).clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(Icons.Rounded.Folder, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(26.dp))
+                if (thumb != null) Image(thumb, folder.name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                else Icon(
+                    imageVector = if (type == MediaType.VIDEO) Icons.Rounded.Folder else Icons.Rounded.MusicNote,
+                    contentDescription = null,
+                    tint = if (type == MediaType.VIDEO) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary,
+                    modifier = Modifier.size(26.dp)
+                )
+                if (type == MediaType.AUDIO || thumb != null) {
+                    Surface(
+                        color = Color.Black.copy(alpha = 0.65f),
+                        shape = RoundedCornerShape(4.dp),
+                        modifier = Modifier.align(Alignment.BottomEnd).padding(3.dp)
+                    ) {
+                        Icon(Icons.Rounded.Folder, null, tint = Color.White, modifier = Modifier.padding(2.dp).size(11.dp))
+                    }
+                }
             }
-            Spacer(Modifier.width(14.dp))
+            Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(folder.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Spacer(Modifier.height(4.dp))
@@ -486,32 +601,12 @@ private fun FolderCard(folder: MediaFolder, onClick: () -> Unit) {
                         color = if (isSd) MaterialTheme.colorScheme.secondary.copy(alpha = 0.18f) else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.14f),
                         shape = RoundedCornerShape(6.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Icon(
-                                imageVector = if (isSd) Icons.Rounded.SdCard else Icons.Rounded.PhoneAndroid,
-                                contentDescription = null,
-                                tint = if (isSd) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(12.dp)
-                            )
-                            Text(
-                                text = folder.storageLocation.label,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (isSd) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                fontWeight = FontWeight.SemiBold
-                            )
+                        Row(Modifier.padding(horizontal = 6.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Icon(if (isSd) Icons.Rounded.SdCard else Icons.Rounded.PhoneAndroid, null, tint = if (isSd) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(12.dp))
+                            Text(folder.storageLocation.label, style = MaterialTheme.typography.labelSmall, color = if (isSd) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = FontWeight.SemiBold)
                         }
                     }
-                    Text(
-                        text = "${folder.items.size} archivos • ${formatSize(folder.totalSizeBytes)}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Text("${folder.items.size} archivos • ${formatSize(folder.totalSizeBytes)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
@@ -519,79 +614,53 @@ private fun FolderCard(folder: MediaFolder, onClick: () -> Unit) {
 }
 
 @Composable
-private fun MediaFileCard(
-    item: MediaItemLocal,
-    type: MediaType,
-    progressFraction: Float?,
-    onClick: () -> Unit
-) {
+private fun MediaFileCard(item: MediaItemLocal, type: MediaType, progressFraction: Float?, onClick: () -> Unit) {
+    val thumb = rememberMediaThumbnail(item.uri, type, item.id)
     Card(
         modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
         shape = RoundedCornerShape(14.dp)
     ) {
         Column(Modifier.fillMaxWidth()) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(12.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+            Row(Modifier.fillMaxWidth().padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box(
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(MaterialTheme.colorScheme.secondary.copy(alpha = 0.14f)),
+                    modifier = (if (type == MediaType.VIDEO) Modifier.width(84.dp).height(48.dp) else Modifier.size(46.dp))
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(MaterialTheme.colorScheme.background),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        imageVector = if (type == MediaType.VIDEO) Icons.Rounded.VideoFile else Icons.Rounded.AudioFile,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.secondary
-                    )
+                    if (thumb != null) Image(thumb, item.name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                    else Icon(if (type == MediaType.VIDEO) Icons.Rounded.VideoFile else Icons.Rounded.AudioFile, null, tint = MaterialTheme.colorScheme.secondary)
+                    if (type == MediaType.VIDEO) {
+                        Surface(color = Color.Black.copy(alpha = 0.78f), shape = RoundedCornerShape(4.dp), modifier = Modifier.align(Alignment.BottomEnd).padding(3.dp)) {
+                            Text(formatDuration(item.durationMs), color = Color.White, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp))
+                        }
+                    }
                 }
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(item.name, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(item.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     Spacer(Modifier.height(4.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         if (item.extension.isNotBlank()) {
                             Surface(color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f), shape = RoundedCornerShape(6.dp)) {
-                                Text(
-                                    text = item.extension,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    fontWeight = FontWeight.Bold
-                                )
+                                Text(item.extension, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
                             }
                         }
                         val meta = buildString {
-                            append(formatDuration(item.durationMs))
-                            append(" • ")
+                            if (type == MediaType.AUDIO) { append(formatDuration(item.durationMs)); append(" • ") }
                             append(formatSize(item.sizeBytes))
-                            if (!item.artist.isNullOrBlank()) {
-                                append(" • ")
-                                append(item.artist)
-                            }
+                            if (!item.artist.isNullOrBlank()) { append(" • "); append(item.artist) }
                         }
                         Text(meta, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
-                Spacer(Modifier.width(8.dp))
+                Spacer(Modifier.width(6.dp))
                 Icon(Icons.Rounded.PlayArrow, "Reproducir", tint = MaterialTheme.colorScheme.primary)
             }
             if (progressFraction != null && progressFraction > 0.02f && progressFraction < 0.96f) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(3.dp)
-                        .background(Color.White.copy(alpha = 0.12f))
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth(progressFraction)
-                            .height(3.dp)
-                            .background(MaterialTheme.colorScheme.primary)
-                    )
+                Box(Modifier.fillMaxWidth().height(3.dp).background(Color.White.copy(alpha = 0.12f))) {
+                    Box(Modifier.fillMaxWidth(progressFraction).height(3.dp).background(MaterialTheme.colorScheme.primary))
                 }
             }
         }
@@ -600,11 +669,7 @@ private fun MediaFileCard(
 
 @Composable
 private fun PermissionRequestView(onRequest: () -> Unit, onOpenSettings: () -> Unit, onRecheck: () -> Unit) {
-    Column(
-        modifier = Modifier.fillMaxSize().padding(24.dp),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
+    Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
         Text("Acceso a tus archivos locales", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(10.dp))
         Text("Vexel Flow funciona 100% offline. Necesita permiso para listar tus carpetas de videos y música.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -619,11 +684,7 @@ private fun PermissionRequestView(onRequest: () -> Unit, onOpenSettings: () -> U
 
 @Composable
 private fun EmptyLibraryView(label: String, onRefresh: () -> Unit) {
-    Column(
-        modifier = Modifier.fillMaxSize().padding(24.dp),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
+    Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
         Text(label, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.height(16.dp))
         Button(onClick = onRefresh) { Text("Volver a escanear") }
@@ -631,37 +692,24 @@ private fun EmptyLibraryView(label: String, onRefresh: () -> Unit) {
 }
 
 private fun requiredPermissions(): Array<String> =
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        arrayOf(
-            Manifest.permission.READ_MEDIA_VIDEO,
-            Manifest.permission.READ_MEDIA_AUDIO,
-            Manifest.permission.POST_NOTIFICATIONS
-        )
-    } else arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) arrayOf(Manifest.permission.READ_MEDIA_VIDEO, Manifest.permission.READ_MEDIA_AUDIO, Manifest.permission.POST_NOTIFICATIONS)
+    else arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
 
 private fun checkMediaPermission(context: Context): Boolean =
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         val v = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED
         val a = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_AUDIO) == PackageManager.PERMISSION_GRANTED
-        val p = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) == PackageManager.PERMISSION_GRANTED
-        } else false
+        val p = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) == PackageManager.PERMISSION_GRANTED else false
         v || a || p
     } else ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
 
 private fun formatDuration(ms: Long): String {
-    val total = ms / 1000
-    val h = total / 3600
-    val m = (total % 3600) / 60
-    val s = total % 60
-    return if (h > 0) String.format(Locale.US, "%d:%02d:%02d", h, m, s)
-    else String.format(Locale.US, "%02d:%02d", m, s)
+    val total = ms / 1000; val h = total / 3600; val m = (total % 3600) / 60; val s = total % 60
+    return if (h > 0) String.format(Locale.US, "%d:%02d:%02d", h, m, s) else String.format(Locale.US, "%02d:%02d", m, s)
 }
 
 private fun formatSize(bytes: Long): String {
-    val kb = bytes / 1024.0
-    val mb = kb / 1024.0
-    val gb = mb / 1024.0
+    val kb = bytes / 1024.0; val mb = kb / 1024.0; val gb = mb / 1024.0
     return when {
         gb >= 1.0 -> String.format(Locale.US, "%.2f GB", gb)
         mb >= 1.0 -> String.format(Locale.US, "%.1f MB", mb)
