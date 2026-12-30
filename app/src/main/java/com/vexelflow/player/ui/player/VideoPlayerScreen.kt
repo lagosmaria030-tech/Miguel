@@ -330,7 +330,10 @@ fun VideoPlayerScreen(
         when {
             isLocked -> { showLockChip = true; lockChipTick++ }
             showCarousel -> showCarousel = false
-            else -> onClose()
+            else -> {
+                telemetry.stopAndFlush()
+                onClose()
+            }
         }
     }
 
@@ -411,7 +414,7 @@ fun VideoPlayerScreen(
             playlistSize = playlist.size,
             speed = speed,
             deviceStatus = deviceStatus,
-            onClose = onClose,
+            onClose = { telemetry.stopAndFlush(); onClose() },
             onLock = { isLocked = true; showControls = false; showCarousel = false; showLockChip = true; lockChipTick++ },
             onToggleFavorite = {
                 val item = currentItem ?: return@VideoControlsOverlay
@@ -434,12 +437,34 @@ fun VideoPlayerScreen(
             },
             onPrevious = { exoPlayer.seekToPreviousMediaItem() },
             onNext = { exoPlayer.seekToNextMediaItem() },
-            onReplay10 = { exoPlayer.seekTo((exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L)) },
-            onForward10 = { exoPlayer.seekTo((exoPlayer.currentPosition + 10_000L).coerceAtMost(exoPlayer.duration.coerceAtLeast(0L))) },
-            onTogglePlay = { if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play() },
-            onSeekChange = { isSeeking = true; seekPosMs = it },
-            onSeekFinish = { exoPlayer.seekTo(seekPosMs); isSeeking = false },
-            onJumpToMs = { ms -> exoPlayer.seekTo(ms); currentPosMs = ms },
+            onReplay10 = {
+                val target = (exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L)
+                telemetry.onSeek(exoPlayer.currentPosition, target)
+                exoPlayer.seekTo(target)
+            },
+            onForward10 = {
+                val maxDur = exoPlayer.duration.coerceAtLeast(0L)
+                val target = (exoPlayer.currentPosition + 10_000L).coerceAtMost(maxDur)
+                telemetry.onSeek(exoPlayer.currentPosition, target)
+                exoPlayer.seekTo(target)
+            },
+            onTogglePlay = {
+                if (exoPlayer.isPlaying) {
+                    exoPlayer.pause()
+                } else {
+                    exoPlayer.play()
+                }
+            },
+            onSeekChange = { pos -> isSeeking = true; seekPosMs = pos },
+            onSeekFinish = {
+                telemetry.onSeek(exoPlayer.currentPosition, seekPosMs)
+                exoPlayer.seekTo(seekPosMs)
+                isSeeking = false
+            },
+            onJumpToMs = { ms ->
+                telemetry.onSeek(exoPlayer.currentPosition, ms)
+                exoPlayer.seekTo(ms); currentPosMs = ms
+            },
             onToggleCarousel = { showCarousel = !showCarousel },
             onOpenMarkers = { showMarkersSheet = true },
             onOpenCc = { showCcSheet = true },
@@ -449,6 +474,7 @@ fun VideoPlayerScreen(
         if (!isLocked && !showControls && !showCarousel && activeMarker != null && activeMarker.endMs > currentPosMs + 1500L) {
             Surface(
                 modifier = Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(18.dp).clickable {
+                    telemetry.onSeek(currentPosMs, activeMarker.endMs)
                     exoPlayer.seekTo(activeMarker.endMs); currentPosMs = activeMarker.endMs
                 },
                 shape = RoundedCornerShape(20.dp),
@@ -546,268 +572,11 @@ fun VideoPlayerScreen(
             markers = videoMarkers,
             onSaveMarker = { marker -> scope.launch { dao.upsertMarker(marker) } },
             onDeleteMarker = { id -> scope.launch { dao.deleteMarkerById(id) } },
-            onJumpTo = { ms -> exoPlayer.seekTo(ms); currentPosMs = ms },
+            onJumpTo = { ms ->
+                telemetry.onSeek(currentPosMs, ms)
+                exoPlayer.seekTo(ms); currentPosMs = ms
+            },
             onDismiss = { showMarkersSheet = false }
         )
     }
-}
-
-@Composable
-private fun VideoControlsOverlay(
-    visible: Boolean,
-    title: String,
-    subtitle: String,
-    isPlaying: Boolean,
-    isFavorite: Boolean,
-    isCcActive: Boolean,
-    markers: List<VideoMarkerEntity>,
-    activeMarker: VideoMarkerEntity?,
-    hasPrevious: Boolean,
-    hasNext: Boolean,
-    activePosMs: Long,
-    durationMs: Long,
-    playlistSize: Int,
-    speed: Float,
-    deviceStatus: DeviceStatus,
-    onClose: () -> Unit,
-    onLock: () -> Unit,
-    onToggleFavorite: () -> Unit,
-    onToggleResize: () -> Unit,
-    onToggleRotate: () -> Unit,
-    onPrevious: () -> Unit,
-    onNext: () -> Unit,
-    onReplay10: () -> Unit,
-    onForward10: () -> Unit,
-    onTogglePlay: () -> Unit,
-    onSeekChange: (Long) -> Unit,
-    onSeekFinish: () -> Unit,
-    onJumpToMs: (Long) -> Unit,
-    onToggleCarousel: () -> Unit,
-    onOpenMarkers: () -> Unit,
-    onOpenCc: () -> Unit,
-    onOpenSpeed: () -> Unit
-) {
-    val remainingMs = (durationMs - activePosMs).coerceAtLeast(0L)
-    AnimatedVisibility(visible, enter = fadeIn(tween(300)), exit = fadeOut(tween(300)), modifier = Modifier.fillMaxSize()) {
-        Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f))) {
-            Row(
-                modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter).statusBarsPadding().padding(horizontal = 4.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(onClick = onClose) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Cerrar", tint = Color.White) }
-                Column(Modifier.weight(1f)) {
-                    Text(title, color = Color.White, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(subtitle, color = Color.White.copy(alpha = 0.72f), style = MaterialTheme.typography.labelSmall)
-                }
-                IconButton(onClick = onLock) { Icon(Icons.Rounded.LockOpen, "Bloquear", tint = Color.White) }
-                IconButton(onClick = onToggleFavorite) {
-                    Icon(if (isFavorite) Icons.Rounded.Star else Icons.Rounded.StarBorder, "Favorito", tint = if (isFavorite) Color(0xFFFACC15) else Color.White)
-                }
-                IconButton(onClick = onToggleResize) { Icon(Icons.Rounded.AspectRatio, "Escala", tint = Color.White) }
-                IconButton(onClick = onToggleRotate) { Icon(Icons.Rounded.ScreenRotation, "Rotar", tint = Color.White) }
-            }
-
-            Row(modifier = Modifier.align(Alignment.Center), horizontalArrangement = Arrangement.spacedBy(18.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onPrevious, enabled = hasPrevious) {
-                    Icon(Icons.Rounded.SkipPrevious, "Anterior", tint = if (hasPrevious) Color.White else Color.Gray, modifier = Modifier.size(32.dp))
-                }
-                IconButton(onClick = onReplay10) { Icon(Icons.Rounded.Replay10, "-10s", tint = Color.White, modifier = Modifier.size(32.dp)) }
-                Surface(shape = CircleShape, color = MaterialTheme.colorScheme.primary.copy(alpha = 0.92f), modifier = Modifier.size(62.dp).clickable(onClick = onTogglePlay)) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, "Play/Pausa", tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(34.dp))
-                    }
-                }
-                IconButton(onClick = onForward10) { Icon(Icons.Rounded.Forward10, "+10s", tint = Color.White, modifier = Modifier.size(32.dp)) }
-                IconButton(onClick = onNext, enabled = hasNext) {
-                    Icon(Icons.Rounded.SkipNext, "Siguiente", tint = if (hasNext) Color.White else Color.Gray, modifier = Modifier.size(32.dp))
-                }
-            }
-
-            Column(modifier = Modifier.fillMaxWidth().align(Alignment.BottomCenter).navigationBarsPadding().padding(horizontal = 14.dp, vertical = 8.dp)) {
-                activeMarker?.let { seg ->
-                    Row(Modifier.fillMaxWidth().padding(bottom = 2.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                            Box(Modifier.size(8.dp).clip(CircleShape).background(Color(seg.colorHex)))
-                            Text(seg.label, color = Color(seg.colorHex), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
-                        }
-                        if (seg.endMs > activePosMs + 1500L) {
-                            Surface(shape = RoundedCornerShape(12.dp), color = Color(seg.colorHex).copy(alpha = 0.22f), border = BorderStroke(1.dp, Color(seg.colorHex)), modifier = Modifier.clickable { onJumpToMs(seg.endMs) }) {
-                                Text("Saltar →", color = Color.White, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp))
-                            }
-                        }
-                    }
-                }
-                ThinDraggableProgressBar(activePosMs, durationMs, markers, onSeekChange, onSeekFinish)
-                Spacer(Modifier.height(4.dp))
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Top) {
-                    Column(horizontalAlignment = Alignment.Start) {
-                        Text("${formatTime(activePosMs)} / ${formatTime(durationMs)}", color = Color.White, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-                        Spacer(Modifier.height(2.dp))
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                            Icon(if (deviceStatus.isCharging) Icons.Rounded.BatteryChargingFull else Icons.Rounded.BatteryStd, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(14.dp))
-                            Text("${deviceStatus.batteryPercent}%", color = Color.White.copy(alpha = 0.85f), style = MaterialTheme.typography.labelSmall)
-                        }
-                    }
-                    Column(horizontalAlignment = Alignment.End) {
-                        Text("-${formatTime(remainingMs)} / ${formatTime(durationMs)}", color = Color.White, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-                        Text(deviceStatus.dateText, color = Color.White.copy(alpha = 0.82f), style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(deviceStatus.timeText, color = MaterialTheme.colorScheme.secondary, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
-                    }
-                }
-                Spacer(Modifier.height(6.dp))
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                        Surface(
-                            shape = RoundedCornerShape(18.dp),
-                            color = if (markers.isNotEmpty()) Color(0xFFFACC15).copy(alpha = 0.22f) else Color.White.copy(alpha = 0.16f),
-                            contentColor = Color.White,
-                            border = if (markers.isNotEmpty()) BorderStroke(1.dp, Color(0xFFFACC15)) else null,
-                            modifier = Modifier.clickable(onClick = onOpenMarkers)
-                        ) {
-                            Row(Modifier.padding(horizontal = 8.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                                Icon(Icons.Rounded.Bookmarks, "Marcadores", tint = if (markers.isNotEmpty()) Color(0xFFFACC15) else Color.White, modifier = Modifier.size(14.dp))
-                                if (markers.isNotEmpty()) Text("${markers.size}", color = Color(0xFFFACC15), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                        Surface(shape = RoundedCornerShape(18.dp), color = Color.White.copy(alpha = 0.16f), contentColor = Color.White, modifier = Modifier.clickable(onClick = onToggleCarousel)) {
-                            Row(Modifier.padding(horizontal = 8.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                                Icon(Icons.Rounded.FolderOpen, null, tint = Color.White, modifier = Modifier.size(14.dp))
-                                Text("$playlistSize", color = Color.White, style = MaterialTheme.typography.labelSmall)
-                            }
-                        }
-                        Surface(
-                            shape = RoundedCornerShape(18.dp),
-                            color = if (isCcActive) MaterialTheme.colorScheme.secondary.copy(alpha = 0.28f) else Color.White.copy(alpha = 0.16f),
-                            contentColor = Color.White,
-                            border = if (isCcActive) BorderStroke(1.dp, MaterialTheme.colorScheme.secondary) else null,
-                            modifier = Modifier.clickable(onClick = onOpenCc)
-                        ) {
-                            Row(Modifier.padding(horizontal = 8.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                                Icon(Icons.Rounded.Tune, null, tint = if (isCcActive) MaterialTheme.colorScheme.secondary else Color.White, modifier = Modifier.size(14.dp))
-                                Text("CC", color = if (isCcActive) MaterialTheme.colorScheme.secondary else Color.White, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                        Surface(
-                            shape = RoundedCornerShape(18.dp),
-                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.25f),
-                            contentColor = MaterialTheme.colorScheme.primary,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
-                            modifier = Modifier.clickable(onClick = onOpenSpeed)
-                        ) {
-                            Row(Modifier.padding(horizontal = 8.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                                Icon(Icons.Rounded.Speed, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(14.dp))
-                                Text(formatSpeedLabel(speed), color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ThinDraggableProgressBar(
-    posMs: Long, durMs: Long, markers: List<VideoMarkerEntity>,
-    onSeekChange: (Long) -> Unit, onSeekFinish: () -> Unit
-) {
-    val safeDur = durMs.coerceAtLeast(1L).toFloat()
-    val frac = (posMs.toFloat() / safeDur).coerceIn(0f, 1f)
-    val primaryColor = MaterialTheme.colorScheme.primary
-    var barWidth by remember { mutableIntStateOf(1) }
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(26.dp)
-            .onSizeChanged { barWidth = it.width.coerceAtLeast(1) }
-            .pointerInput(durMs) {
-                detectTapGestures { offset ->
-                    val ratio = (offset.x / barWidth.toFloat()).coerceIn(0f, 1f)
-                    onSeekChange((ratio * safeDur).toLong()); onSeekFinish()
-                }
-            }
-            .pointerInput(durMs) {
-                detectHorizontalDragGestures(
-                    onDragEnd = { onSeekFinish() },
-                    onDragCancel = { onSeekFinish() },
-                    onHorizontalDrag = { change, _ ->
-                        change.consume()
-                        val ratio = (change.position.x / barWidth.toFloat()).coerceIn(0f, 1f)
-                        onSeekChange((ratio * safeDur).toLong())
-                    }
-                )
-            },
-        contentAlignment = Alignment.Center
-    ) {
-        Canvas(Modifier.fillMaxWidth().height(12.dp)) {
-            val barH = 4.dp.toPx()
-            val yTop = (size.height - barH) / 2f
-            val corner = CornerRadius(barH / 2f, barH / 2f)
-            drawRoundRect(Color.White.copy(alpha = 0.25f), Offset(0f, yTop), Size(size.width, barH), corner)
-            markers.forEach { m ->
-                val sF = (m.startMs.toFloat() / safeDur).coerceIn(0f, 1f)
-                val eF = (m.endMs.toFloat() / safeDur).coerceIn(sF, 1f)
-                val w = (eF - sF) * size.width
-                if (w > 1f) drawRect(Color(m.colorHex).copy(alpha = 0.85f), Offset(sF * size.width, yTop), Size(w, barH))
-            }
-            if (frac > 0.002f) drawRoundRect(primaryColor, Offset(0f, yTop), Size(size.width * frac, barH), corner)
-            markers.forEach { m ->
-                val sx = (m.startMs.toFloat() / safeDur).coerceIn(0f, 1f) * size.width
-                val ex = (m.endMs.toFloat() / safeDur).coerceIn(0f, 1f) * size.width
-                drawLine(Color.White, Offset(sx, yTop - 2.dp.toPx()), Offset(sx, yTop + barH + 2.dp.toPx()), strokeWidth = 1.5.dp.toPx())
-                drawLine(Color.White, Offset(ex, yTop - 2.dp.toPx()), Offset(ex, yTop + barH + 2.dp.toPx()), strokeWidth = 1.5.dp.toPx())
-            }
-            drawCircle(primaryColor, radius = 5.5.dp.toPx(), center = Offset(size.width * frac, size.height / 2f))
-        }
-    }
-}
-
-@Composable
-private fun FolderCarouselOverlay(
-    visible: Boolean, folderName: String, playlist: List<MediaItemLocal>, currentIndex: Int,
-    onSelectIndex: (Int) -> Unit, onDismiss: () -> Unit, modifier: Modifier = Modifier
-) {
-    AnimatedVisibility(visible, enter = slideInVertically { it } + fadeIn(), exit = slideOutVertically { it } + fadeOut(), modifier = modifier) {
-        Surface(Modifier.fillMaxWidth(), color = Color(0xF50D0F12), contentColor = Color.White, shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)) {
-            Column(Modifier.navigationBarsPadding().padding(vertical = 12.dp)) {
-                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("En esta carpeta: $folderName", color = Color.White, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                    IconButton(onClick = onDismiss) { Icon(Icons.Rounded.Close, "Cerrar carrusel", tint = Color.White) }
-                }
-                LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    itemsIndexed(playlist, key = { _, item -> item.id }) { index, item ->
-                        val isCurrent = index == currentIndex
-                        val thumb = rememberMediaThumbnail(item.uri, MediaType.VIDEO, item.id)
-                        Card(
-                            modifier = Modifier.width(172.dp).clickable { onSelectIndex(index) },
-                            colors = CardDefaults.cardColors(containerColor = if (isCurrent) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else Color(0xFF171A21), contentColor = Color.White),
-                            border = if (isCurrent) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null,
-                            shape = RoundedCornerShape(12.dp)
-                        ) {
-                            Column {
-                                Box(Modifier.fillMaxWidth().height(94.dp).background(Color.Black), contentAlignment = Alignment.Center) {
-                                    if (thumb != null) Image(thumb, item.name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                                    else Icon(Icons.Rounded.VideoFile, null, tint = MaterialTheme.colorScheme.secondary, modifier = Modifier.size(30.dp))
-                                    Surface(color = Color.Black.copy(alpha = 0.78f), shape = RoundedCornerShape(4.dp), modifier = Modifier.align(Alignment.BottomEnd).padding(5.dp)) {
-                                        Text(formatTime(item.durationMs), color = Color.White, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp))
-                                    }
-                                }
-                                Text(item.name, color = Color.White, modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp), style = MaterialTheme.typography.bodySmall, fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-private fun formatTime(ms: Long): String {
-    val total = (ms / 1000L).coerceAtLeast(0L)
-    val h = total / 3600; val m = (total % 3600) / 60; val s = total % 60
-    return if (h > 0) String.format(Locale.US, "%d:%02d:%02d", h, m, s) else String.format(Locale.US, "%02d:%02d", m, s)
-}
-
-private tailrec fun Context.findActivity(): Activity? = when (this) {
-    is Activity -> this; is ContextWrapper -> baseContext.findActivity(); else -> null
 }

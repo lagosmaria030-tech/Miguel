@@ -25,7 +25,7 @@ class PlaybackTracker(
     private val videoPosProvider: () -> Long = { 0L }
 ) {
     private val dao = VexelDatabase.getInstance(context).playbackSessionDao()
-    private val dbScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
+    private val dbScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val dateFmt = DateTimeFormatter.ofPattern("yyyy-MM-dd")
 
     private var currentItem: MediaItemLocal? = null
@@ -35,7 +35,6 @@ class PlaybackTracker(
     private var accumulatedEffectiveMs: Long = 0L
     private var lastPlayRealtimeMs: Long = 0L
     private var isPlayingNow: Boolean = false
-    private var isBufferingNow: Boolean = false
     private var lastReportedPosMs: Long = 0L
 
     private var segmentIndex: Int = 1
@@ -53,7 +52,6 @@ class PlaybackTracker(
         accumulatedEffectiveMs = 0L
         lastPlayRealtimeMs = 0L
         isPlayingNow = false
-        isBufferingNow = false
         lastReportedPosMs = safePos()
         segmentIndex = 1
         segmentStartWallMs = 0L
@@ -87,7 +85,7 @@ class PlaybackTracker(
             segmentEffectiveMs += delta
             lastPlayRealtimeMs = 0L
             isPlayingNow = false
-            recordEvent("PAUSA", pos, "Pausado en ${PlaybackCalculator.formatMmSs(pos)}")
+            recordEvent("PAUSA", pos, "Pausado")
             flush(nowWall, forceComplete = false)
             if (segmentEffectiveMs >= 1000L) segmentIndex++
             segmentStartWallMs = 0L
@@ -99,15 +97,12 @@ class PlaybackTracker(
     @Synchronized
     fun onBuffering(buffering: Boolean) {
         val pos = safePos()
-        if (buffering && !isBufferingNow) {
-            isBufferingNow = true
+        if (buffering) {
             if (isPlayingNow && lastPlayRealtimeMs > 0L) {
                 accumulatedEffectiveMs += (SystemClock.elapsedRealtime() - lastPlayRealtimeMs).coerceAtLeast(0L)
                 lastPlayRealtimeMs = 0L
             }
-            recordEvent("BUFFERING", pos, "Cargando contenido")
-        } else if (!buffering && isBufferingNow) {
-            isBufferingNow = false
+        } else {
             if (isPlayingNow) lastPlayRealtimeMs = SystemClock.elapsedRealtime()
         }
     }
@@ -169,16 +164,18 @@ class PlaybackTracker(
         val key = item.favoriteKey(mediaType)
         val now = System.currentTimeMillis()
         dbScope.launch {
-            dao.insertEvent(
-                PlaybackEventEntity(
-                    sessionId = currentSessId,
-                    mediaKey = key,
-                    eventType = type,
-                    timestampMs = now,
-                    videoPosMs = posMs,
-                    detail = detail
+            runCatching {
+                dao.insertEvent(
+                    PlaybackEventEntity(
+                        sessionId = currentSessId,
+                        mediaKey = key,
+                        eventType = type,
+                        timestampMs = now,
+                        videoPosMs = posMs,
+                        detail = detail
+                    )
                 )
-            )
+            }
         }
     }
 
@@ -221,46 +218,47 @@ class PlaybackTracker(
         val existingSegId = segmentDbId
 
         dbScope.launch {
-            if (sessionId == 0L) {
-                sessionId = dao.insertSession(sessionEntity)
-            } else {
-                dao.updateSession(sessionEntity)
-            }
+            runCatching {
+                if (sessionId == 0L) {
+                    sessionId = dao.insertSession(sessionEntity)
+                } else {
+                    dao.updateSession(sessionEntity)
+                }
 
-            if (mediaType == MediaType.VIDEO && segWatched >= 1000L && sessionId != 0L) {
-                val seg = VideoSegmentEntity(
-                    id = existingSegId,
-                    sessionId = sessionId,
-                    segmentIndex = segIdx,
-                    startedAtMs = segStart,
-                    endedAtMs = endWall,
-                    watchedMs = segWatched,
-                    pausedAtVideoPosMs = segPos
+                if (mediaType == MediaType.VIDEO && segWatched >= 1000L && sessionId != 0L) {
+                    val seg = VideoSegmentEntity(
+                        id = existingSegId,
+                        sessionId = sessionId,
+                        segmentIndex = segIdx,
+                        startedAtMs = segStart,
+                        endedAtMs = endWall,
+                        watchedMs = segWatched,
+                        pausedAtVideoPosMs = segPos
+                    )
+                    if (existingSegId == 0L) segmentDbId = dao.insertSegment(seg) else dao.updateSegment(seg)
+                }
+
+                val sessionsForThis = dao.getSessionsForMediaOnce(mediaKey)
+                val realTotalEff = sessionsForThis.sumOf { it.activeWatchedMs }
+                val realSessionCount = sessionsForThis.size.coerceAtLeast(1)
+
+                dao.upsertMediaItem(
+                    MediaRegistryEntity(
+                        mediaKey = mediaKey,
+                        mediaId = item.id,
+                        mediaType = mediaType.name,
+                        title = item.name,
+                        folderName = folderName,
+                        contentUri = item.uri.toString(),
+                        fileDurationMs = safeDur,
+                        totalEffectiveMs = realTotalEff,
+                        sessionCount = realSessionCount,
+                        lastPositionMs = segPos,
+                        isCompleted = completed || (dao.getMediaItemOnce(mediaKey)?.isCompleted == true),
+                        lastPlayedAtMs = endWall
+                    )
                 )
-                if (existingSegId == 0L) segmentDbId = dao.insertSegment(seg) else dao.updateSegment(seg)
             }
-
-            val existingMedia = dao.getMediaItemOnce(mediaKey)
-            val sessionsForThis = dao.getSessionsForMediaOnce(mediaKey)
-            val realTotalEff = sessionsForThis.sumOf { it.activeWatchedMs }
-            val realSessionCount = sessionsForThis.size.coerceAtLeast(1)
-
-            dao.upsertMediaItem(
-                MediaRegistryEntity(
-                    mediaKey = mediaKey,
-                    mediaId = item.id,
-                    mediaType = mediaType.name,
-                    title = item.name,
-                    folderName = folderName,
-                    contentUri = item.uri.toString(),
-                    fileDurationMs = safeDur,
-                    totalEffectiveMs = realTotalEff,
-                    sessionCount = realSessionCount,
-                    lastPositionMs = segPos,
-                    isCompleted = completed || (existingMedia?.isCompleted == true),
-                    lastPlayedAtMs = endWall
-                )
-            )
         }
     }
 }
