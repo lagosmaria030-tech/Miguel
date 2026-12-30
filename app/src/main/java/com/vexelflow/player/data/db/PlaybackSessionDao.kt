@@ -101,4 +101,13 @@ interface PlaybackSessionDao {
 
     @Query("DELETE FROM playback_positions WHERE mediaKey = :mediaKey")
     suspend fun clearPlaybackPosition(mediaKey: String)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertMarker(marker: VideoMarkerEntity): Long
+
+    @Query("DELETE FROM video_markers WHERE id = :markerId")
+    suspend fun deleteMarkerById(markerId: Long)
+
+    @Query("SELECT * FROM video_markers WHERE mediaId = :mediaId ORDER BY startMs ASC")
+    fun observeMarkersForVideo(mediaId: Long): Flow<List<VideoMarkerEntity>>
 }
